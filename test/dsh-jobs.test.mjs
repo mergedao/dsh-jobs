@@ -7,14 +7,16 @@ import { apply, name } from '../index.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('dsh-jobs host plugin registers 8 agent tools, /jobs command, and runs engine commands', async () => {
+test('dsh-jobs host plugin registers 8 agent tools, /jobs command, bundled skill, and runs engine commands', async () => {
   assert.equal(name, 'dsh-jobs')
   const registeredTools = []
   const registeredCommands = []
+  const registeredSkills = []
   const mockCtx = {
     get(service) {
       if (service === 'tools') return { register: (def) => { registeredTools.push(def); return () => {} } }
       if (service === 'commands') return { register: (cmd) => { registeredCommands.push(cmd); return () => {} } }
+      if (service === 'skills') return { register: (sk) => { registeredSkills.push(sk); return () => {} } }
       return undefined
     },
     effect() {},
@@ -37,6 +39,8 @@ test('dsh-jobs host plugin registers 8 agent tools, /jobs command, and runs engi
   }
   assert.equal(registeredCommands.length, 1)
   assert.equal(registeredCommands[0].name, 'jobs')
+  assert.equal(registeredSkills.length, 1)
+  assert.equal(registeredSkills[0].name, 'find-jobs')
 
   const doc = await remote.doctor()
   assert.equal(doc.playwright, false)
@@ -45,6 +49,23 @@ test('dsh-jobs host plugin registers 8 agent tools, /jobs command, and runs engi
   const cmdOut = await registeredCommands[0].execute({ rawInput: 'doctor' })
   assert.equal(cmdOut.kind, 'success')
   assert.match(cmdOut.text, /"playwright": false/)
+})
+
+test('dsh-jobs package.json and locales satisfy DSH marketplace discovery contract', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  for (const kw of ['dsh', 'dsh-plugin', 'dsh-plugins', 'deepseek-harness', 'cordis-plugin']) {
+    assert.ok(pkg.keywords.includes(kw), `missing discovery keyword ${kw}`)
+  }
+  assert.equal(pkg.icon, './icon.svg')
+  assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
+  assert.equal(pkg.dsh?.client?.platform, 'web')
+  assert.equal(pkg.exports['./locale/*.json'], './locale/*.json')
+  assert.equal(pkg.exports['./cordis.patch.yml'], './cordis.patch.yml')
+
+  const zh = JSON.parse(readFileSync(join(ROOT, 'locale/zh.json'), 'utf8'))
+  const en = JSON.parse(readFileSync(join(ROOT, 'locale/en.json'), 'utf8'))
+  assert.ok(zh.meta?.title && zh.meta?.description)
+  assert.ok(en.meta?.title && en.meta?.description)
 })
 
 test('dsh-jobs ships valid cordis.patch.yml, SKILL.md, icon.svg, and bundled engine', () => {

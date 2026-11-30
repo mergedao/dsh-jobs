@@ -11,11 +11,35 @@
 import { JobsEngine } from './lib/engine.js'
 import { installJobsRemote } from './lib/remote.js'
 import { buildToolDefinitions } from './lib/tools.js'
+import { registerJobsSkill } from './lib/skill.js'
 
 export const name = 'dsh-jobs'
 
-/** Optional services only: without `tools` or `commands`, the UI remote still works. */
+/** Optional services only: without `tools`, `commands`, or `skills`, the UI remote still works. */
 export const inject = []
+
+let z = null
+try {
+  const { createRequire } = await import('node:module')
+  const { realpathSync } = await import('node:fs')
+  for (const a of [process.argv?.[1], process.argv?.[0]]) {
+    if (typeof a !== 'string' || !a) continue
+    try {
+      const anchor = realpathSync(a)
+      const mod = createRequire(anchor)('@deepseek-ai/schemastery')
+      const candidate = mod?.object ? mod : mod?.default
+      if (candidate && typeof candidate.object === 'function') { z = candidate; break }
+    } catch { /* try next anchor */ }
+  }
+} catch { /* schemastery optional outside dsh host */ }
+
+export const Config = z
+  ? z.object({
+      dataDir: z.string().description('数据与持久化浏览器 Profile 目录（默认与 mcp-jobs 共用 ~/.mcp-jobs）').default('~/.mcp-jobs'),
+      defaultCity: z.string().description('默认搜索与巡检城市').default('北京'),
+      defaultAccountId: z.string().description('默认本地账号代号').default('personal'),
+    }).description('dsh-jobs 找工作工作台配置')
+  : undefined
 
 export function apply(ctx, config = {}) {
   const engine = new JobsEngine(config)
@@ -71,6 +95,15 @@ export function apply(ctx, config = {}) {
     })
     if (typeof ctx.effect === 'function') {
       ctx.effect(() => () => { try { removeCmd?.() } catch { /* already gone */ } })
+    }
+  }
+
+  // 3. Register bundled `find-jobs` Skill into DSH skill catalog
+  const skills = typeof ctx?.get === 'function' ? ctx.get('skills') : undefined
+  if (skills && typeof skills.register === 'function') {
+    const removeSkill = registerJobsSkill(skills)
+    if (removeSkill && typeof ctx.effect === 'function') {
+      ctx.effect(() => () => { try { removeSkill() } catch { /* already gone */ } })
     }
   }
 

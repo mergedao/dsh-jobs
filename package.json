@@ -8,12 +8,15 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "client.js",
     "lib",
+    "locale",
     "skills",
     "icon.svg",
     "cordis.patch.yml",
@@ -23,10 +26,15 @@
   "keywords": [
     "dsh",
     "dsh-plugin",
+    "dsh-plugins",
     "deepseek-harness",
+    "deepseek",
+    "deepseek-ai",
     "cordis-plugin",
+    "cordis",
     "jobs",
     "job-search",
+    "career",
     "zhipin",
     "liepin",
     "51job",
@@ -34,6 +42,10 @@
   ],
   "license": "MIT",
   "author": "mergedao",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mergedao/dsh-jobs.git"
@@ -49,7 +61,8 @@
     "build:engine": "node scripts/build-engine.mjs",
     "build:client": "node scripts/build-client.mjs",
     "build": "npm run build:engine && npm run build:client",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "prepublishOnly": "npm run build && npm test"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
