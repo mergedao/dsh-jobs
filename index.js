@@ -64,7 +64,7 @@ export function apply(ctx, config = {}) {
     const removeCmd = commands.register({
       name: 'jobs',
       description: '检查求职浏览器连接状态或快速搜岗：/jobs [status|doctor|<关键词>]',
-      async execute(invocation) {
+      async handler(invocation) {
         const raw = String(invocation?.rawInput ?? '').trim()
         if (!raw || raw === 'status') {
           const st = await remote.profileStatus({})

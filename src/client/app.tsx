@@ -1,57 +1,80 @@
 import * as React from 'react'
+import { JobsMark } from './brand-mark'
 
 type Platform = 'zhipin' | 'liepin' | '51job' | 'zhaopin'
-type TabId = 'search' | 'applications' | 'watch' | 'browser'
+type TabId = 'search' | 'watch' | 'applications'
 
-const ALL_PLATFORMS: { id: Platform; label: string }[] = [
-  { id: 'zhipin', label: 'BOSS 直聘' },
-  { id: 'liepin', label: '猎聘' },
-  { id: '51job', label: '前程无忧 51job' },
-  { id: 'zhaopin', label: '智联招聘' },
+const PLATFORMS: { id: Platform; short: string; label: string }[] = [
+  { id: 'zhipin', short: 'BOSS', label: 'BOSS 直聘' },
+  { id: 'liepin', short: '猎聘', label: '猎聘' },
+  { id: '51job', short: '51job', label: '前程无忧' },
+  { id: 'zhaopin', short: '智联', label: '智联招聘' },
+]
+
+const QUICK_SEARCHES = [
+  { keyword: 'FDE', city: '北京' },
+  { keyword: 'AI Agent 工程师', city: '上海' },
+  { keyword: '前端架构师', city: '杭州' },
+  { keyword: '产品经理 AI', city: '深圳' },
 ]
 
 export type RpcCaller = (method: string, payload?: Record<string, unknown>) => Promise<any>
 
-function statusBadge(source: any): { label: string; tone: 'ok' | 'warn' | 'danger' } {
-  const st = String(source?.status ?? 'unknown')
+function platformShort(id: string): string {
+  return PLATFORMS.find((p) => p.id === id)?.short ?? id
+}
+
+function sourceStatusInfo(src: any): { text: string; tone: 'ok' | 'warn' | 'err'; actionKind?: 'login' | 'verify' | 'retry' } {
+  const st = String(src?.status ?? 'unknown')
   if (st === 'ok') {
-    return {
-      label: source?.coverage === 'rendered_dom' ? `DOM降级 (${source.count ?? 0})` : `API正常 (${source.count ?? 0})`,
-      tone: 'ok',
-    }
+    const tag = src?.coverage === 'rendered_dom' ? 'DOM ' : ''
+    return { text: `${tag}${src.count ?? 0}`, tone: 'ok' }
   }
-  if (st === 'empty') return { label: '无匹配 (0)', tone: 'ok' }
+  if (st === 'empty') return { text: '0', tone: 'ok' }
+  if (st === 'login_required') return { text: '需登录', tone: 'err', actionKind: 'login' }
+  if (st === 'access_restricted') return { text: '需验证', tone: 'warn', actionKind: 'verify' }
   if (st === 'capture_timeout' || st === 'capture_failed' || st === 'parse_empty') {
-    return { label: `抓包未捕获 (${st})`, tone: 'warn' }
+    return { text: st === 'capture_timeout' ? '抓包超时' : '未捕获', tone: 'warn', actionKind: 'retry' }
   }
-  if (st === 'login_required') return { label: '需登录', tone: 'danger' }
-  if (st === 'access_restricted') return { label: '需安全验证', tone: 'warn' }
-  if (st === 'rate_limited') return { label: '触发频控', tone: 'warn' }
-  return { label: st, tone: 'warn' }
+  if (st === 'rate_limited') return { text: '频控', tone: 'warn', actionKind: 'retry' }
+  return { text: st, tone: 'warn', actionKind: 'retry' }
 }
 
 export function JobsApp({ callRpc }: { callRpc: RpcCaller }) {
   const [tab, setTab] = React.useState<TabId>('search')
-  const [keyword, setKeyword] = React.useState('FDE')
+  const [keyword, setKeyword] = React.useState('')
   const [city, setCity] = React.useState('北京')
   const [salary, setSalary] = React.useState('')
   const [workYear, setWorkYear] = React.useState('')
+  const [showFilters, setShowFilters] = React.useState(false)
   const [selectedPlatforms, setSelectedPlatforms] = React.useState<Platform[]>(['zhipin', 'liepin', '51job', 'zhaopin'])
+
   const [loading, setLoading] = React.useState(false)
+  const [detailLoading, setDetailLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<string | null>(null)
+
   const [searchRes, setSearchRes] = React.useState<any>(null)
-  const [detailRes, setDetailRes] = React.useState<{ url: string; data: any } | null>(null)
+  const [selectedUrl, setSelectedUrl] = React.useState<string | null>(null)
+  const [detailCache, setDetailCache] = React.useState<Record<string, any>>({})
+
   const [watchRes, setWatchRes] = React.useState<any>(null)
   const [appPlatform, setAppPlatform] = React.useState<Platform>('zhipin')
   const [appsRes, setAppsRes] = React.useState<any>(null)
-  const [profileRes, setProfileRes] = React.useState<any>(null)
-  const [notice, setNotice] = React.useState<string | null>(null)
 
-  const togglePlatform = (p: Platform) => {
-    setSelectedPlatforms((prev) =>
-      prev.includes(p) ? (prev.length > 1 ? prev.filter((x) => x !== p) : prev) : [...prev, p]
-    )
-  }
+  const [profileRes, setProfileRes] = React.useState<any>(null)
+  const [showBrowserModal, setShowBrowserModal] = React.useState(false)
+
+  const refreshProfile = React.useCallback(async () => {
+    try {
+      const res = await callRpc('profileStatus', {})
+      setProfileRes(res)
+    } catch { /* ignore initial probe error */ }
+  }, [callRpc])
+
+  React.useEffect(() => {
+    void refreshProfile()
+  }, [refreshProfile])
 
   const runAction = async (fn: () => Promise<void>) => {
     setLoading(true)
@@ -66,20 +89,65 @@ export function JobsApp({ callRpc }: { callRpc: RpcCaller }) {
     }
   }
 
-  const handleSearch = () => runAction(async () => {
+  const executeSearch = (override?: { keyword?: string; city?: string; platforms?: Platform[] }) => runAction(async () => {
+    const kw = (override?.keyword ?? keyword).trim()
+    const c = (override?.city ?? city).trim()
+    const plats = override?.platforms ?? selectedPlatforms
+    if (!kw) return
+    if (override?.keyword !== undefined) setKeyword(override.keyword)
+    if (override?.city !== undefined) setCity(override.city)
     const res = await callRpc('search', {
-      keyword: keyword.trim(),
-      city: city.trim() || undefined,
-      platforms: selectedPlatforms,
+      keyword: kw,
+      city: c || undefined,
+      platforms: plats,
       ...(salary.trim() ? { salary: salary.trim() } : {}),
       ...(workYear.trim() ? { workYear: workYear.trim() } : {}),
     })
-    setSearchRes(res)
+    setSearchRes((prev: any) => {
+      if (override?.platforms && prev?.jobs) {
+        const replaced = new Set(override.platforms)
+        const keptJobs = (prev.jobs ?? []).filter((j: any) => !replaced.has(j.source))
+        const keptSources = (prev.sources ?? []).filter((s: any) => !replaced.has(s.source))
+        return {
+          ...res,
+          jobs: [...(res.jobs ?? []), ...keptJobs],
+          sources: [...keptSources, ...(res.sources ?? [])],
+        }
+      }
+      return res
+    })
+    if (res?.jobs?.length) setSelectedUrl(res.jobs[0].jobDetail)
+    void refreshProfile()
+  })
+
+  const handleReadDetail = async (url: string) => {
+    setDetailLoading(true)
+    setError(null)
+    try {
+      const res = await callRpc('detail', { url })
+      setDetailCache((prev) => ({ ...prev, [url]: res }))
+    } catch (err: any) {
+      setError(String(err?.message ?? err))
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const handlePrepareApply = (job: any) => runAction(async () => {
+    const res = await callRpc('prepareApply', {
+      platform: job.source,
+      url: job.jobDetail,
+      title: job.title,
+      company: job.company,
+    })
+    setNotice(res?.application?.status === 'already_tracked' ? '该岗位已在投递列表中' : `已加入待投：${job.title}`)
   })
 
   const handleWatchCheck = () => runAction(async () => {
+    const kw = keyword.trim() || 'FDE'
+    if (!keyword.trim()) setKeyword(kw)
     const res = await callRpc('watchCheck', {
-      keyword: keyword.trim(),
+      keyword: kw,
       city: city.trim() || undefined,
       platforms: selectedPlatforms,
     })
@@ -92,241 +160,413 @@ export function JobsApp({ callRpc }: { callRpc: RpcCaller }) {
     setAppsRes(res)
   })
 
-  const handleLoadProfile = () => runAction(async () => {
-    const res = await callRpc('profileStatus', {})
-    setProfileRes(res)
-  })
-
-  const handlePrepareApply = (job: any) => runAction(async () => {
-    const res = await callRpc('prepareApply', {
-      platform: job.source,
-      url: job.jobDetail,
-      title: job.title,
-      company: job.company,
-    })
-    setNotice(res?.application?.status === 'already_tracked' ? '该岗位已在本地追踪列表中' : `已建档待投：${job.title}`)
-  })
-
-  const handleReadDetail = (url: string) => runAction(async () => {
-    const res = await callRpc('detail', { url })
-    setDetailRes({ url, data: res })
-  })
-
   const handleLoginPlatform = (platform: Platform) => runAction(async () => {
     const res = await callRpc('login', { platform, waitSeconds: 60 })
-    setNotice(`${platform} 登录状态：${res?.status ?? 'done'}${res?.detail ? ` — ${res.detail}` : ''}`)
-    const refreshed = await callRpc('profileStatus', {})
-    setProfileRes(refreshed)
+    setNotice(`${platformShort(platform)}：${res?.detail || res?.status || '已完成'}`)
+    await refreshProfile()
   })
 
   const handleOpenBrowser = (platform?: Platform, url?: string) => runAction(async () => {
     const res = await callRpc('openBrowser', { ...(platform ? { platform } : {}), ...(url ? { url } : {}) })
-    setNotice(res?.detail || res?.status || '已触发打开真实浏览器')
-    const refreshed = await callRpc('profileStatus', {})
-    setProfileRes(refreshed)
+    setNotice(res?.detail || res?.status || '已打开持久化浏览器')
+    await refreshProfile()
   })
 
   React.useEffect(() => {
-    if (tab === 'browser' && !profileRes) void handleLoadProfile()
     if (tab === 'applications' && !appsRes) void handleLoadApps(appPlatform)
   }, [tab])
 
+  const jobs: any[] = searchRes?.jobs ?? []
+  const selectedJob = jobs.find((j) => j.jobDetail === selectedUrl) ?? jobs[0] ?? null
+  const activeDetail = selectedJob ? detailCache[selectedJob.jobDetail] : null
+  const browserConnected = Boolean(profileRes?.managedChromeRunning ?? searchRes?.browserConnected)
+
+  const togglePlatform = (p: Platform) => {
+    setSelectedPlatforms((prev) =>
+      prev.includes(p) ? (prev.length > 1 ? prev.filter((x) => x !== p) : prev) : [...prev, p]
+    )
+  }
+
   return (
     <div className="dsh-jobs-root">
-      <div className="dsh-jobs-header">
-        <div className="dsh-jobs-title-group">
-          <h1 className="dsh-jobs-title">找工作工作台</h1>
-          <span className="dsh-jobs-subtitle">BOSS · 猎聘 · 51job · 智联（裸 CDP 原站实时）</span>
+      {/* ── Topbar ── */}
+      <div className="dj-topbar">
+        <div className="dj-brand">
+          <span className="dj-brand-icon"><JobsMark size={15} /></span>
+          <span>找工作</span>
         </div>
-        <div className="dsh-jobs-tabs">
-          <button className={`dsh-jobs-tab ${tab === 'search' ? 'is-active' : ''}`} onClick={() => setTab('search')}>职位搜索</button>
-          <button className={`dsh-jobs-tab ${tab === 'watch' ? 'is-active' : ''}`} onClick={() => setTab('watch')}>新岗巡检</button>
-          <button className={`dsh-jobs-tab ${tab === 'applications' ? 'is-active' : ''}`} onClick={() => setTab('applications')}>投递追踪</button>
-          <button className={`dsh-jobs-tab ${tab === 'browser' ? 'is-active' : ''}`} onClick={() => setTab('browser')}>浏览器与诊断</button>
+
+        <div className="dj-seg" role="tablist">
+          <button className={`dj-seg-btn ${tab === 'search' ? 'is-active' : ''}`} onClick={() => setTab('search')}>搜职位</button>
+          <button className={`dj-seg-btn ${tab === 'watch' ? 'is-active' : ''}`} onClick={() => setTab('watch')}>新岗巡检</button>
+          <button className={`dj-seg-btn ${tab === 'applications' ? 'is-active' : ''}`} onClick={() => setTab('applications')}>投递追踪</button>
         </div>
+
+        <div className="dj-spacer" />
+
+        <button className="dj-status-btn" onClick={() => { setShowBrowserModal(true); void refreshProfile() }} title="查看本机浏览器连接与四站登录状态">
+          <span className={`dj-dot ${browserConnected ? 'is-ok' : 'is-warn'}`} />
+          <span>{browserConnected ? '浏览器已连接' : '未连浏览器'}</span>
+        </button>
       </div>
 
-      <div className="dsh-jobs-body">
-        {error && <div className="dsh-jobs-card" style={{ borderColor: 'var(--dsw-alias-state-danger-primary, #b91c1c)' }}>{error}</div>}
-        {notice && <div className="dsh-jobs-card">{notice}</div>}
+      {error && (
+        <div className="dj-banner is-err">
+          <span>{error}</span>
+          <button className="dj-btn is-sm is-ghost" onClick={() => setError(null)}>关闭</button>
+        </div>
+      )}
+      {notice && (
+        <div className="dj-banner">
+          <span>{notice}</span>
+          <button className="dj-btn is-sm is-ghost" onClick={() => setNotice(null)}>关闭</button>
+        </div>
+      )}
 
-        {tab === 'search' && (
-          <>
-            <div className="dsh-jobs-card">
-              <div className="dsh-jobs-row" style={{ marginBottom: 10 }}>
-                <input className="dsh-jobs-input" value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="职位关键词，如 FDE" />
-                <input className="dsh-jobs-input" style={{ minWidth: 100 }} value={city} onChange={(e) => setCity(e.target.value)} placeholder="城市" />
-                <input className="dsh-jobs-input" style={{ minWidth: 110 }} value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="薪资，如 30-50K" />
-                <input className="dsh-jobs-input" style={{ minWidth: 110 }} value={workYear} onChange={(e) => setWorkYear(e.target.value)} placeholder="经验，如 5-10年" />
-                <button className="dsh-jobs-btn is-primary" disabled={loading || !keyword.trim()} onClick={handleSearch}>
-                  {loading ? '检索中…' : '原站搜索'}
-                </button>
+      {/* ── Tab 1: Search (Master-Detail) ── */}
+      {tab === 'search' && (
+        <>
+          <div className="dj-searchbar">
+            <div className="dj-search-row">
+              <div className="dj-input-group">
+                <input
+                  className="dj-input is-kw"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="输入职位关键词，回车搜索…"
+                />
+                <input
+                  className="dj-input is-city"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="城市"
+                />
               </div>
-              <div className="dsh-jobs-row">
-                {ALL_PLATFORMS.map((p) => (
-                  <label key={p.id} className="dsh-jobs-pill" style={{ cursor: 'pointer' }}>
-                    <input type="checkbox" checked={selectedPlatforms.includes(p.id)} onChange={() => togglePlatform(p.id)} />
-                    <span>{p.label}</span>
-                  </label>
+
+              <div className="dj-platforms">
+                {PLATFORMS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`dj-chip ${selectedPlatforms.includes(p.id) ? 'is-on' : ''}`}
+                    onClick={() => togglePlatform(p.id)}
+                  >
+                    {p.short}
+                  </button>
                 ))}
               </div>
-            </div>
 
-            {searchRes && (
-              <>
-                <div className="dsh-jobs-card">
-                  <div className="dsh-jobs-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                    <strong>
-                      覆盖状态：
-                      {searchRes.coverageSummary?.status === 'full' ? '完整覆盖' : searchRes.coverageSummary?.status === 'partial' ? '部分覆盖' : '未覆盖'}
-                      （共 {searchRes.jobs?.length ?? 0} 条）
-                    </strong>
-                    <span className="dsh-jobs-subtitle">
-                      浏览器连接：{searchRes.browserConnected ? '已连接' : '未连接'}
-                    </span>
-                  </div>
-                  <div className="dsh-jobs-row">
-                    {(searchRes.sources ?? []).map((src: any) => {
-                      const badge = statusBadge(src)
-                      return (
-                        <span key={src.source} className={`dsh-jobs-pill is-${badge.tone}`} title={src.diagnostics ? JSON.stringify(src.diagnostics) : src.action}>
-                          <strong>{src.source}</strong>: {badge.label}
-                          {src.diagnostics?.waitMs ? ` · ${Math.round(src.diagnostics.waitMs / 1000)}s` : ''}
-                        </span>
-                      )
-                    })}
-                  </div>
-                </div>
+              <button className="dj-btn is-ghost" onClick={() => setShowFilters((v) => !v)}>
+                {showFilters ? '收起筛选' : '筛选'}
+              </button>
 
-                <div className="dsh-jobs-list">
-                  {(searchRes.jobs ?? []).map((job: any) => (
-                    <div key={job.jobDetail} className="dsh-jobs-item">
-                      <div>
-                        <div className="dsh-jobs-item-title">{job.title}</div>
-                        <div className="dsh-jobs-item-meta">
-                          <span>[{job.source}]</span>
-                          {job.company && <span>{job.company}</span>}
-                          {job.address && <span>{job.address}</span>}
-                          {job.salary && <span className="dsh-jobs-salary">{job.salary}</span>}
-                        </div>
-                        {detailRes?.url === job.jobDetail && (
-                          <div className="dsh-jobs-detail-box">
-                            {detailRes.data?.jobDescription || detailRes.data?.detail || JSON.stringify(detailRes.data, null, 2)}
-                          </div>
-                        )}
-                      </div>
-                      <div className="dsh-jobs-row" style={{ flexShrink: 0 }}>
-                        <button className="dsh-jobs-btn" disabled={loading} onClick={() => handleReadDetail(job.jobDetail)}>查 JD</button>
-                        <button className="dsh-jobs-btn" disabled={loading} onClick={() => handlePrepareApply(job)}>建档待投</button>
-                        <a className="dsh-jobs-btn" href={job.jobDetail} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>原站打开</a>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </>
-        )}
-
-        {tab === 'watch' && (
-          <div className="dsh-jobs-card">
-            <div className="dsh-jobs-row" style={{ marginBottom: 12 }}>
-              <input className="dsh-jobs-input" value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="监控关键词" />
-              <input className="dsh-jobs-input" style={{ minWidth: 100 }} value={city} onChange={(e) => setCity(e.target.value)} placeholder="城市" />
-              <button className="dsh-jobs-btn is-primary" disabled={loading || !keyword.trim()} onClick={handleWatchCheck}>
-                {loading ? '巡检中…' : '立即巡检新岗位'}
+              <button className="dj-btn is-primary" disabled={loading || !keyword.trim()} onClick={() => void executeSearch()}>
+                {loading ? '检索中…' : '搜索'}
               </button>
             </div>
-            {watchRes && (
-              <div className="dsh-jobs-list">
-                <div className="dsh-jobs-subtitle">
-                  {watchRes.baseline ? '已建立首次基线' : `新增岗位：${watchRes.newCount ?? 0} 条`}
-                  {' · '}覆盖状态：{watchRes.coverageSummary?.status === 'full' ? '完整覆盖' : watchRes.coverageSummary?.status === 'partial' ? '部分覆盖' : '未覆盖'}
-                </div>
-                <div className="dsh-jobs-row">
-                  {(watchRes.sources ?? []).map((src: any) => {
-                    const badge = statusBadge(src)
-                    return <span key={src.source} className={`dsh-jobs-pill is-${badge.tone}`}>{src.source}: {badge.label}</span>
-                  })}
-                </div>
-                {(watchRes.newJobs ?? []).map((job: any) => (
-                  <div key={job.jobDetail} className="dsh-jobs-item">
-                    <div>
-                      <div className="dsh-jobs-item-title">{job.title}</div>
-                      <div className="dsh-jobs-item-meta">
-                        <span>[{job.source}]</span>
-                        {job.company && <span>{job.company}</span>}
-                        {job.salary && <span className="dsh-jobs-salary">{job.salary}</span>}
-                      </div>
-                    </div>
-                    <a className="dsh-jobs-btn" href={job.jobDetail} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>原站查看</a>
-                  </div>
-                ))}
+
+            {showFilters && (
+              <div className="dj-search-row">
+                <input className="dj-input-standalone" value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="薪资 如 30-50K" />
+                <input className="dj-input-standalone" value={workYear} onChange={(e) => setWorkYear(e.target.value)} placeholder="经验 如 5-10年" />
               </div>
             )}
           </div>
-        )}
 
-        {tab === 'applications' && (
-          <div className="dsh-jobs-card">
-            <div className="dsh-jobs-row" style={{ marginBottom: 12 }}>
-              {ALL_PLATFORMS.map((p) => (
-                <button key={p.id} className={`dsh-jobs-btn ${appPlatform === p.id ? 'is-primary' : ''}`} onClick={() => handleLoadApps(p.id)}>
+          {searchRes && (
+            <div className="dj-coverage">
+              <span style={{ fontWeight: 600 }}>
+                {searchRes.coverageSummary?.status === 'full' ? '完整覆盖' : searchRes.coverageSummary?.status === 'partial' ? '部分覆盖' : '未覆盖'}
+                {' · '}{jobs.length} 条
+              </span>
+              {(searchRes.sources ?? []).map((src: any) => {
+                const info = sourceStatusInfo(src)
+                const diagTip = src.diagnostics ? `耗时 ${src.diagnostics.waitMs ?? 0}ms · 匹配 ${src.diagnostics.matchedRequestCount ?? 0} · ${src.diagnostics.reason ?? ''}` : src.action
+                return (
+                  <span key={src.source} className="dj-cov-tag" title={diagTip}>
+                    <span className={`dj-dot is-${info.tone}`} />
+                    <span>{platformShort(src.source)} {info.text}</span>
+                    {info.actionKind === 'login' && (
+                      <button className="dj-cov-action" onClick={() => void handleLoginPlatform(src.source)}>去登录</button>
+                    )}
+                    {info.actionKind === 'verify' && (
+                      <button className="dj-cov-action" onClick={() => void handleOpenBrowser(src.source, src.openUrl)}>去验证</button>
+                    )}
+                    {info.actionKind === 'retry' && (
+                      <button className="dj-cov-action" onClick={() => void executeSearch({ platforms: [src.source] })}>重试</button>
+                    )}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+
+          {jobs.length === 0 ? (
+            <div className="dj-empty">
+              <div className="dj-brand-icon" style={{ width: 38, height: 38, borderRadius: 10 }}>
+                <JobsMark size={22} />
+              </div>
+              <div className="dj-empty-title">{searchRes ? '本次未找到匹配职位' : '全网实时搜岗'}</div>
+              <div className="dj-empty-sub">
+                {searchRes
+                  ? '可检查上方各平台覆盖状态，点击「重试」或「去登录」补齐缺失来源。'
+                  : '复用本机真实浏览器裸 CDP 直连 BOSS、猎聘、51job、智联，支持已渲染 DOM 降级与投递追踪。'}
+              </div>
+              {!searchRes && (
+                <div className="dj-quick-chips">
+                  {QUICK_SEARCHES.map((q) => (
+                    <button key={q.keyword} className="dj-chip" onClick={() => void executeSearch(q)}>
+                      {q.city} · {q.keyword}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="dj-split">
+              <div className="dj-list-pane">
+                {jobs.map((job) => {
+                  const isSel = selectedJob?.jobDetail === job.jobDetail
+                  return (
+                    <div
+                      key={job.jobDetail}
+                      className={`dj-job-row ${isSel ? 'is-selected' : ''}`}
+                      onClick={() => setSelectedUrl(job.jobDetail)}
+                    >
+                      <div className="dj-job-head">
+                        <span className="dj-job-title">{job.title}</span>
+                        {job.salary && <span className="dj-job-salary">{job.salary}</span>}
+                      </div>
+                      <div className="dj-job-sub">
+                        <span className="dj-source-badge">{platformShort(job.source)}</span>
+                        {job.company && <span>{job.company}</span>}
+                        {job.address && <span>· {job.address}</span>}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              <div className="dj-detail-pane">
+                {selectedJob && (
+                  <>
+                    <div className="dj-detail-head">
+                      <div>
+                        <h2 className="dj-detail-title">{selectedJob.title}</h2>
+                        <div className="dj-detail-meta">
+                          <span className="dj-source-badge">{platformShort(selectedJob.source)}</span>
+                          {selectedJob.salary && <span className="dj-job-salary">{selectedJob.salary}</span>}
+                          {selectedJob.company && <span>{selectedJob.company}</span>}
+                          {selectedJob.address && <span>{selectedJob.address}</span>}
+                        </div>
+                      </div>
+                      <div className="dj-detail-actions">
+                        <button className="dj-btn is-primary" disabled={detailLoading} onClick={() => void handleReadDetail(selectedJob.jobDetail)}>
+                          {detailLoading ? '读取中…' : activeDetail ? '刷新 JD' : '读取完整 JD'}
+                        </button>
+                        <button className="dj-btn" disabled={loading} onClick={() => void handlePrepareApply(selectedJob)}>
+                          加入待投
+                        </button>
+                        <a className="dj-btn" href={selectedJob.jobDetail} target="_blank" rel="noreferrer">
+                          原站打开 ↗
+                        </a>
+                      </div>
+                    </div>
+
+                    {activeDetail ? (
+                      <div className="dj-jd-body">
+                        {activeDetail.jobDescription || activeDetail.detail || JSON.stringify(activeDetail, null, 2)}
+                      </div>
+                    ) : (
+                      <div className="dj-empty" style={{ paddingTop: 64 }}>
+                        <div className="dj-empty-sub">点击右上角「读取完整 JD」通过真实浏览器拉取原站岗位要求，或直接点击「原站打开」查看。</div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Tab 2: Watch Loop ── */}
+      {tab === 'watch' && (
+        <div className="dj-scroll-pane">
+          <div className="dj-section-bar">
+            <div className="dj-input-group" style={{ maxWidth: 360 }}>
+              <input className="dj-input is-kw" value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="巡检关键词，如 FDE" />
+              <input className="dj-input is-city" value={city} onChange={(e) => setCity(e.target.value)} placeholder="城市" />
+            </div>
+            <button className="dj-btn is-primary" disabled={loading} onClick={() => void handleWatchCheck()}>
+              {loading ? '巡检中…' : '立即巡检新岗位'}
+            </button>
+          </div>
+
+          {watchRes ? (
+            <>
+              <div className="dj-coverage" style={{ borderRadius: 8, border: '1px solid var(--dsw-alias-border-l1)', marginBottom: 14 }}>
+                <span style={{ fontWeight: 600 }}>
+                  {watchRes.baseline ? '首次基线已建立' : `新增 ${watchRes.newCount ?? 0} 条`}
+                  {' · '}
+                  {watchRes.coverageSummary?.status === 'full' ? '完整覆盖' : watchRes.coverageSummary?.status === 'partial' ? '部分覆盖' : '未覆盖'}
+                </span>
+                {(watchRes.sources ?? []).map((src: any) => {
+                  const info = sourceStatusInfo(src)
+                  return (
+                    <span key={src.source} className="dj-cov-tag">
+                      <span className={`dj-dot is-${info.tone}`} />
+                      <span>{platformShort(src.source)} {info.text}</span>
+                    </span>
+                  )
+                })}
+              </div>
+
+              {(watchRes.newJobs ?? []).length > 0 ? (
+                <table className="dj-table">
+                  <thead>
+                    <tr>
+                      <th>职位</th>
+                      <th>公司</th>
+                      <th>薪资</th>
+                      <th>来源</th>
+                      <th style={{ textAlign: 'right' }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(watchRes.newJobs ?? []).map((job: any) => (
+                      <tr key={job.jobDetail}>
+                        <td style={{ fontWeight: 600 }}>{job.title}</td>
+                        <td>{job.company || '—'}</td>
+                        <td className="dj-job-salary">{job.salary || '—'}</td>
+                        <td><span className="dj-source-badge">{platformShort(job.source)}</span></td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button className="dj-btn is-sm" style={{ marginRight: 6 }} onClick={() => void handlePrepareApply(job)}>待投</button>
+                          <a className="dj-btn is-sm" href={job.jobDetail} target="_blank" rel="noreferrer">原站 ↗</a>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <div className="dj-empty">
+                  <div className="dj-empty-sub">
+                    {watchRes.coverageSummary?.status === 'partial'
+                      ? `本轮仅部分覆盖（未覆盖：${(watchRes.coverageSummary?.uncoveredPlatforms ?? []).join(', ')}），已覆盖平台暂无新增。`
+                      : '已覆盖平台本轮暂无新增岗位。'}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="dj-empty">
+              <div className="dj-empty-title">新岗增量巡检</div>
+              <div className="dj-empty-sub">首次运行建立基线，之后仅提醒新增岗位，并严格标注「完整覆盖 / 部分覆盖」，绝不将抓包失败误报为无新增。</div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Tab 3: Applications Tracker ── */}
+      {tab === 'applications' && (
+        <div className="dj-scroll-pane">
+          <div className="dj-section-bar">
+            <div className="dj-platforms">
+              {PLATFORMS.map((p) => (
+                <button key={p.id} className={`dj-chip ${appPlatform === p.id ? 'is-on' : ''}`} onClick={() => void handleLoadApps(p.id)}>
                   {p.label}
                 </button>
               ))}
             </div>
-            <div className="dsh-jobs-list">
-              {(appsRes?.applications ?? []).length === 0 ? (
-                <div className="dsh-jobs-subtitle">当前平台暂无本地投递追踪记录。</div>
-              ) : (
-                (appsRes.applications ?? []).map((app: any) => (
-                  <div key={app.url} className="dsh-jobs-item">
-                    <div>
-                      <div className="dsh-jobs-item-title">{app.title || app.url}</div>
-                      <div className="dsh-jobs-item-meta">
-                        <span>状态：{app.status}</span>
-                        {app.company && <span>{app.company}</span>}
-                        {app.updatedAt && <span>更新：{app.updatedAt}</span>}
-                      </div>
-                    </div>
-                    <a className="dsh-jobs-btn" href={app.url} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>原站查看</a>
-                  </div>
-                ))
-              )}
-            </div>
+            <button className="dj-btn is-sm" disabled={loading} onClick={() => void handleLoadApps(appPlatform)}>刷新</button>
           </div>
-        )}
 
-        {tab === 'browser' && (
-          <div className="dsh-jobs-card">
-            <div className="dsh-jobs-row" style={{ marginBottom: 12 }}>
-              <button className="dsh-jobs-btn is-primary" disabled={loading} onClick={handleLoadProfile}>刷新诊断状态</button>
-              <button className="dsh-jobs-btn" disabled={loading} onClick={() => handleOpenBrowser()}>打开 / 重开持久化浏览器</button>
-              <button className="dsh-jobs-btn" disabled={loading} onClick={() => runAction(async () => { await callRpc('closeBrowser', {}); setNotice('已请求优雅关闭专用浏览器'); await handleLoadProfile() })}>优雅关闭浏览器</button>
+          {(appsRes?.applications ?? []).length === 0 ? (
+            <div className="dj-empty">
+              <div className="dj-empty-title">暂无本地投递记录</div>
+              <div className="dj-empty-sub">在「搜职位」选中意向岗位后点击「加入待投」，即可在此统一追踪。</div>
             </div>
-            {profileRes && (
-              <div className="dsh-jobs-list">
-                <div>CDP 连接：{profileRes.managedChromeRunning ? `已连接 (${profileRes.cdpUrl})` : '未连接'}</div>
-                <div className="dsh-jobs-subtitle">Profile 目录：{profileRes.profileDir}</div>
-                <div className="dsh-jobs-subtitle">提示：下方 Cookie 状态仅为本地线索，站点实际登录态以页面渲染为准。</div>
-                {(profileRes.platforms ?? []).map((p: any) => (
-                  <div key={p.platform} className="dsh-jobs-item">
-                    <div>
-                      <div className="dsh-jobs-item-title">{p.platform}</div>
-                      <div className="dsh-jobs-item-meta">
-                        <span>Cookie 线索：{p.sessionEvidence ?? 'unknown'}</span>
-                        {p.lastLoginAt && <span>最近确认：{p.lastLoginAt}</span>}
-                      </div>
-                    </div>
-                    <button className="dsh-jobs-btn" disabled={loading} onClick={() => handleLoginPlatform(p.platform)}>去登录 / 监听</button>
-                  </div>
+          ) : (
+            <table className="dj-table">
+              <thead>
+                <tr>
+                  <th>职位</th>
+                  <th>公司</th>
+                  <th>状态</th>
+                  <th>更新时间</th>
+                  <th style={{ textAlign: 'right' }}>原站</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(appsRes.applications ?? []).map((app: any) => (
+                  <tr key={app.url}>
+                    <td style={{ fontWeight: 600 }}>{app.title || app.url}</td>
+                    <td>{app.company || '—'}</td>
+                    <td><span className="dj-source-badge">{app.status}</span></td>
+                    <td style={{ color: 'var(--dsw-alias-label-secondary)' }}>{app.updatedAt ? String(app.updatedAt).slice(0, 16).replace('T', ' ') : '—'}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <a className="dj-btn is-sm" href={app.url} target="_blank" rel="noreferrer">打开 ↗</a>
+                    </td>
+                  </tr>
                 ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* ── Browser & Login Modal ── */}
+      {showBrowserModal && (
+        <div className="dj-modal-mask" onClick={() => setShowBrowserModal(false)}>
+          <div className="dj-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="dj-modal-head">
+              <span>浏览器与四站登录</span>
+              <button className="dj-btn is-sm is-ghost" onClick={() => setShowBrowserModal(false)}>✕</button>
+            </div>
+            <div className="dj-modal-body">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className={`dj-dot ${browserConnected ? 'is-ok' : 'is-warn'}`} />
+                  <strong>{browserConnected ? '已连接持久化浏览器' : '尚未连接浏览器'}</strong>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="dj-btn is-sm is-primary" disabled={loading} onClick={() => void handleOpenBrowser()}>打开 / 重开</button>
+                  <button className="dj-btn is-sm" disabled={loading} onClick={() => runAction(async () => { await callRpc('closeBrowser', {}); setNotice('已优雅关闭专用浏览器'); await refreshProfile() })}>关闭</button>
+                </div>
               </div>
-            )}
+
+              {profileRes?.profileDir && (
+                <div style={{ fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)', wordBreak: 'break-all' }}>
+                  Profile：{profileRes.profileDir}（Cookie 仅为本地线索，站点登录态以页面渲染为准）
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {PLATFORMS.map((p) => {
+                  const info = (profileRes?.platforms ?? []).find((x: any) => x.platform === p.id)
+                  const hasCookie = info?.sessionEvidence === 'credential_present' || info?.sessionEvidence === 'valid'
+                  return (
+                    <div key={p.id} className="dj-platform-row">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className={`dj-dot ${hasCookie ? 'is-ok' : 'is-warn'}`} />
+                        <span style={{ fontWeight: 500 }}>{p.label}</span>
+                        <span style={{ fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' }}>
+                          {info?.sessionEvidence ?? '未检测'}
+                        </span>
+                      </div>
+                      <button className="dj-btn is-sm" disabled={loading} onClick={() => void handleLoginPlatform(p.id)}>
+                        登录 / 监听
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

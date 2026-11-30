@@ -37,8 +37,19 @@ test('dsh-jobs host plugin registers 8 agent tools, /jobs command, bundled skill
   ]) {
     assert.ok(toolNames.includes(expected), `missing tool ${expected}`)
   }
+  // DSH 0.2.x 工具契约：必须带 parameters + output { schema, render }，不能是旧 inputSchema。
+  for (const tool of registeredTools) {
+    assert.ok(tool.parameters && typeof tool.parameters === 'object', `${tool.name} must declare parameters`)
+    assert.ok(tool.inputSchema === undefined, `${tool.name} must not use legacy inputSchema`)
+    assert.ok(tool.output && typeof tool.output.schema === 'object', `${tool.name} must declare output.schema`)
+    assert.ok(typeof tool.output.render === 'function', `${tool.name} must declare output.render`)
+    assert.ok(typeof tool.execute === 'function', `${tool.name} must declare execute`)
+  }
   assert.equal(registeredCommands.length, 1)
   assert.equal(registeredCommands[0].name, 'jobs')
+  // DSH 0.2.x 命令契约：handler 而非 execute。
+  assert.ok(typeof registeredCommands[0].handler === 'function', 'command must declare handler')
+  assert.equal(registeredCommands[0].execute, undefined, 'command must not use legacy execute')
   assert.equal(registeredSkills.length, 1)
   assert.equal(registeredSkills[0].name, 'find-jobs')
 
@@ -46,7 +57,7 @@ test('dsh-jobs host plugin registers 8 agent tools, /jobs command, bundled skill
   assert.equal(doc.playwright, false)
   assert.ok(typeof doc.profileDir === 'string' && doc.profileDir.length > 0)
 
-  const cmdOut = await registeredCommands[0].execute({ rawInput: 'doctor' })
+  const cmdOut = await registeredCommands[0].handler({ rawInput: 'doctor' })
   assert.equal(cmdOut.kind, 'success')
   assert.match(cmdOut.text, /"playwright": false/)
 })
@@ -89,4 +100,9 @@ test('dsh-jobs client.js build artifact wraps in DSH __ModuleLoader__ IIFE and r
   assert.match(content, /sidebar\.panellist/)
   assert.match(content, /dsh-jobs-root/)
   assert.match(content, /capture_timeout/)
+  // 当前 DSH 的 client→host RPC 通道：connection.rpc.call('/api', 'jobsearch/<method>')。
+  // namespace 必须是 jobsearch：DSH 内置 Service 已占用 `jobs`。
+  assert.match(content, /jobsearch\/\$\{method\}/)
+  assert.match(content, /rpc\.call/)
+  assert.doesNotMatch(content, /conn\.call\(|conn\.request\(|conn\.remote/)
 })
