@@ -1,0 +1,7 @@
+- insert:
+    - id: plugin-jobs
+      name: dsh-jobs
+      config:
+        dataDir: '~/.mcp-jobs'
+        defaultCity: '北京'
+        defaultAccountId: 'personal'

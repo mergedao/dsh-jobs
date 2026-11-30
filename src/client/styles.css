@@ -1,0 +1,204 @@
+.dsh-jobs-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base, #ffffff);
+  color: var(--dsw-alias-label-primary, #111827);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.dsh-jobs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.18));
+  flex-shrink: 0;
+}
+
+.dsh-jobs-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dsh-jobs-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.dsh-jobs-subtitle {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+}
+
+.dsh-jobs-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.dsh-jobs-tab {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dsh-jobs-tab:hover {
+  background: var(--dsw-alias-bg-elevated, rgba(128, 128, 128, 0.08));
+  color: var(--dsw-alias-label-primary, #111827);
+}
+
+.dsh-jobs-tab.is-active {
+  background: var(--dsw-alias-brand-primary, #111827);
+  color: var(--dsw-alias-label-primary-foreground, #ffffff);
+}
+
+.dsh-jobs-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dsh-jobs-card {
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.2));
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--dsw-alias-bg-elevated, rgba(128, 128, 128, 0.04));
+}
+
+.dsh-jobs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.dsh-jobs-input {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+  background: var(--dsw-alias-bg-base, #ffffff);
+  color: var(--dsw-alias-label-primary, #111827);
+  font-size: 13px;
+  min-width: 140px;
+}
+
+.dsh-jobs-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.28));
+  background: var(--dsw-alias-bg-base, #ffffff);
+  color: var(--dsw-alias-label-primary, #111827);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dsh-jobs-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dsh-jobs-btn.is-primary {
+  background: var(--dsw-alias-brand-primary, #111827);
+  color: var(--dsw-alias-label-primary-foreground, #ffffff);
+  border-color: transparent;
+}
+
+.dsh-jobs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.22));
+}
+
+.dsh-jobs-pill.is-ok {
+  color: var(--dsw-alias-state-success-primary, #15803d);
+  border-color: var(--dsw-alias-state-success-primary, #15803d);
+}
+
+.dsh-jobs-pill.is-warn {
+  color: var(--dsw-alias-state-warn-primary, #b45309);
+  border-color: var(--dsw-alias-state-warn-primary, #b45309);
+}
+
+.dsh-jobs-pill.is-danger {
+  color: var(--dsw-alias-state-danger-primary, #b91c1c);
+  border-color: var(--dsw-alias-state-danger-primary, #b91c1c);
+}
+
+.dsh-jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsh-jobs-item {
+  border: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.18));
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--dsw-alias-bg-base, #ffffff);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.dsh-jobs-item-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.dsh-jobs-item-meta {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #6b7280);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.dsh-jobs-salary {
+  color: var(--dsw-alias-state-warn-primary, #b45309);
+  font-weight: 600;
+}
+
+.dsh-jobs-detail-box {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  font-size: 13px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.16));
+}
+
+.dsh-jobs-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
