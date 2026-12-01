@@ -149,14 +149,16 @@ function JobsApp({ callRpc }) {
     void refreshProfile();
   }, [refreshProfile]);
   const AUTO_CHECKED_KEY = "dsh-jobs.auto-checked.v1";
-  const checkedAutoRef = React2.useRef(() => {
+  const checkedAutoRef = React2.useRef(null);
+  if (checkedAutoRef.current === null) {
+    let initial = /* @__PURE__ */ new Set();
     try {
       const saved = sessionStorage.getItem(AUTO_CHECKED_KEY);
-      if (saved) return new Set(JSON.parse(saved));
+      if (saved) initial = new Set(JSON.parse(saved));
     } catch {
     }
-    return /* @__PURE__ */ new Set();
-  });
+    checkedAutoRef.current = initial;
+  }
   const rememberChecked = (key) => {
     checkedAutoRef.current.add(key);
     try {
