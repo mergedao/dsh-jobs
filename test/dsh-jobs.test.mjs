@@ -7,7 +7,7 @@ import { apply, name } from '../index.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('dsh-jobs host plugin registers 8 agent tools, /jobs command, bundled skill, and runs engine commands', async () => {
+test('dsh-jobs host plugin registers 9 agent tools, /jobs command, bundled skill, and runs engine commands', async () => {
   assert.equal(name, 'dsh-jobs')
   const registeredTools = []
   const registeredCommands = []
@@ -28,6 +28,7 @@ test('dsh-jobs host plugin registers 8 agent tools, /jobs command, bundled skill
   for (const expected of [
     'jobs_search',
     'jobs_detail',
+    'jobs_login_status',
     'jobs_profile_status',
     'jobs_login',
     'jobs_open_browser',
@@ -104,5 +105,7 @@ test('dsh-jobs client.js build artifact wraps in DSH __ModuleLoader__ IIFE and r
   // namespace 必须是 jobsearch：DSH 内置 Service 已占用 `jobs`。
   assert.match(content, /jobsearch\/\$\{method\}/)
   assert.match(content, /rpc\.call/)
+  // Gateway 参数 wire 是 `request`：payload 必须包成 { args: { request } }，否则 remote 收到空请求。
+  assert.match(content, /args: \{ request: payload \?\? null \}/)
   assert.doesNotMatch(content, /conn\.call\(|conn\.request\(|conn\.remote/)
 })

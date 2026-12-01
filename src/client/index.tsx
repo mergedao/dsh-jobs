@@ -23,7 +23,14 @@ function createRpcCaller(ctx: any): RpcCaller {
     if (!conn?.rpc || typeof conn.rpc.call !== 'function') {
       throw new Error('连接服务尚未就绪')
     }
-    return conn.rpc.call('/api', `jobsearch/${method}`, payload ?? {})
+    // Gateway 的 strict claim 参数 wire 是 `request`：必须包成 { args: { request } }，
+    // 否则 args.request 为 undefined，remote 方法收到空请求 → 面板显示「未找到匹配职位」。
+    const envelope = await conn.rpc.call('/api', `jobsearch/${method}`, {
+      args: { request: payload ?? null },
+    })
+    if (envelope && envelope.ok === false) throw new Error(envelope.error?.message || '调用失败')
+    if (envelope && envelope.ok === true) return envelope.value
+    throw new Error('意外的 RPC 响应')
   }
 }
 

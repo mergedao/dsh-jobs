@@ -1,6 +1,6 @@
 {
   "name": "dsh-jobs",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "All-site job-search, application tracker, and watch-loop workbench for the DeepSeek Harness (dsh) across BOSS Zhipin, Liepin, 51job, and Zhaopin — with native DSH web UI, agent tools, and raw-CDP browser capture.",
   "icon": "./icon.svg",
   "type": "module",

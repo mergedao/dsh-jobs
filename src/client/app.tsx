@@ -41,7 +41,18 @@ function sourceStatusInfo(src: any): { text: string; tone: 'ok' | 'warn' | 'err'
 }
 
 export function JobsApp({ callRpc }: { callRpc: RpcCaller }) {
-  const [tab, setTab] = React.useState<TabId>('search')
+  // tab 持久化到 sessionStorage：切换面板再回来保持上次选中的页签。
+  const [tab, setTab] = React.useState<TabId>(() => {
+    try {
+      const saved = sessionStorage.getItem('dsh-jobs.tab.v1')
+      if (saved === 'search' || saved === 'watch' || saved === 'applications' || saved === 'browser') return saved
+    } catch { /* ignore */ }
+    return 'search'
+  })
+  React.useEffect(() => {
+    try { sessionStorage.setItem('dsh-jobs.tab.v1', tab) } catch { /* ignore */ }
+  }, [tab])
+
   const [keyword, setKeyword] = React.useState('')
   const [city, setCity] = React.useState('北京')
   const [salary, setSalary] = React.useState('')
@@ -75,6 +86,54 @@ export function JobsApp({ callRpc }: { callRpc: RpcCaller }) {
   React.useEffect(() => {
     void refreshProfile()
   }, [refreshProfile])
+
+  // 默认自动连接 + 逐站监听登录态。
+  // checkedAutoRef 记录本轮已自动检测过的平台：profileStatus 的 loggedIn 恒为
+  // "unknown"（只查 cookie 线索），若不记录会因 profileRes 刷新而无限重复检测，
+  // 表现为面板持续闪烁。每个平台只自动检测一次；记录持久化到 sessionStorage，
+  // 切换面板再回来不会重复触发。
+  const AUTO_CHECKED_KEY = 'dsh-jobs.auto-checked.v1'
+  const checkedAutoRef = React.useRef<Set<string>>(() => {
+    try {
+      const saved = sessionStorage.getItem(AUTO_CHECKED_KEY)
+      if (saved) return new Set(JSON.parse(saved) as string[])
+    } catch { /* ignore */ }
+    return new Set()
+  })
+  const rememberChecked = (key: string) => {
+    checkedAutoRef.current.add(key)
+    try { sessionStorage.setItem(AUTO_CHECKED_KEY, JSON.stringify([...checkedAutoRef.current])) } catch { /* ignore */ }
+  }
+  // 静默登录检测：自动监听用，不弹 notice、不走 loading，避免面板闪烁。
+  const silentLoginCheck = async (platform: Platform) => {
+    try {
+      await callRpc('login', { platform, waitSeconds: 10 })
+    } catch { /* 静默失败，留给手动重试 */ }
+    try { await refreshProfile() } catch { /* ignore */ }
+  }
+  React.useEffect(() => {
+    if (!profileRes) return
+    if (!profileRes.managedChromeRunning && profileRes.hasSavedProfile) {
+      // 浏览器没连但有历史 profile：自动重开（每个会话只做一次）。
+      if (!checkedAutoRef.current.has('__open__')) {
+        rememberChecked('__open__')
+        void handleOpenBrowser()
+      }
+      return
+    }
+    if (!profileRes.managedChromeRunning) return
+    // 浏览器已连：逐站检测「有凭证但登录态未确认」且本轮未检测过的平台。
+    // 已确认的跳过；无凭证平台留在列表里由用户手动发起登录。
+    const pending = (profileRes.platforms ?? []).find((p: any) =>
+      p.loginRequired
+      && p.loggedIn !== true
+      && p.sessionEvidence === 'credential_present'
+      && !checkedAutoRef.current.has(p.platform))
+    if (pending) {
+      rememberChecked(pending.platform)
+      void silentLoginCheck(pending.platform)
+    }
+  }, [profileRes])
 
   const runAction = async (fn: () => Promise<void>) => {
     setLoading(true)
