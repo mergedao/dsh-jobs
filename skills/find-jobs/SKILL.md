@@ -78,7 +78,7 @@
 1. **草稿与建档**：用 `draft` 起草沟通文案；用 `prepare-apply` 建档待投（`prepared`），把草稿和官方链接交给用户，由用户在原站核对后亲自提交。
 2. **提交预检、状态与回执**：运行 `status` 查看待投递和最近核对时间；调用 `login-confirmed` 补记人工登录确认；如需记录完整提交链路，依次调用 `preflight` → 用户原站提交 → 调用 `receipt`（确认未提交时调用 `attempt-void` 撤销尝试），调用 `actions-log` 与 `applications` 查历史记录。
 3. **本地档案、动态同步与数据权利**：用 `my-profile` 保存基础个人经历/简历摘要（用于岗位匹配筛选，不做复杂多版本简历拆解），`sync` 与 `feedback-import` 写入原站观察到的投递与回复动态，`data-export` / `data-clear` 导出或清除本机数据。
-4. **巡岗（`watch-check` / `feedback-check`）**：面板里一条巡岗条件 = 一组搜索条件（关键词 / 城市 / 平台）+ 频率，由插件调度器到点执行 `watch-check`；Agent 手动调用 `jobs_watch_check` 只算一次巡岗，不会自动新增或修改面板条件。
+4. **定时巡检（`watch-check` / `feedback-check`）**：
    - 定时任务日报必须列出「**实际覆盖平台 + 条数 + 未覆盖平台 + 覆盖状态**」；只要有任意平台未覆盖（`captureFailed` / `needsLogin` / `needsVerification` / `failed`），覆盖状态写「**部分覆盖**」，未覆盖平台写「**本轮未覆盖**」，绝不写「无新增岗位」。
    - 通知交付后用 `watch-ack` / `feedback-ack` 确认游标；仅当用户明确要求重建基线时运行 `watch-reset`。
 
