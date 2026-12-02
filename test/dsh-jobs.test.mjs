@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, mkdtempSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { apply, name } from '../index.js'
 
@@ -68,9 +69,10 @@ test('dsh-jobs package.json and locales satisfy DSH marketplace discovery contra
   for (const kw of ['dsh', 'dsh-plugin', 'dsh-plugins', 'deepseek-harness', 'cordis-plugin']) {
     assert.ok(pkg.keywords.includes(kw), `missing discovery keyword ${kw}`)
   }
-  assert.equal(pkg.icon, './icon.svg')
+  assert.equal(pkg.icon, './icon.png')
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.equal(pkg.dsh?.client?.platform, 'web')
+  assert.ok(pkg.dsh?.client?.inject?.includes('@deepseek-ai/dsh-client-ui-workspace'), 'client must inject uiWorkspace for session chat')
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json')
   assert.equal(pkg.exports['./cordis.patch.yml'], './cordis.patch.yml')
 
@@ -80,16 +82,195 @@ test('dsh-jobs package.json and locales satisfy DSH marketplace discovery contra
   assert.ok(en.meta?.title && en.meta?.description)
 })
 
-test('dsh-jobs ships valid cordis.patch.yml, SKILL.md, icon.svg, and bundled engine', () => {
+test('dsh-jobs ships valid cordis.patch.yml, SKILL.md, icons, and bundled engine', () => {
   const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
   assert.match(patch, /name: dsh-jobs/)
   assert.equal(existsSync(join(ROOT, 'icon.svg')), true)
+  // find-jobs skill logo shipped as package icon (PNG, must stay under 256 KiB).
+  const iconPng = readFileSync(join(ROOT, 'icon.png'))
+  assert.ok(iconPng.length > 0 && iconPng.length <= 256 * 1024, 'icon.png must be within the 256 KiB limit')
   assert.equal(existsSync(join(ROOT, 'lib/jobs-engine.cjs')), true)
+  assert.equal(existsSync(join(ROOT, 'lib/store.js')), true)
 
   const skill = readFileSync(join(ROOT, 'skills/find-jobs/SKILL.md'), 'utf8')
   assert.match(skill, /capture_timeout/)
   assert.match(skill, /rendered_dom/)
   assert.match(skill, /部分覆盖/)
+})
+
+test('dsh-jobs remote exposes cache & resume RPCs and dedupes job sightings by URL', async () => {
+  const { JobsRemoteCore } = await import('../lib/remote.js')
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-jobs-store-'))
+  const jobs = [
+    { jobDetail: 'https://www.zhipin.com/job_detail/abc.html', source: 'zhipin', title: '前端工程师', company: 'A 公司', salary: '30-50K', address: '北京' },
+    { jobDetail: 'https://www.zhipin.com/job_detail/abc.html', source: 'zhipin', title: '前端工程师', company: 'A 公司' },
+    { jobDetail: 'https://www.liepin.com/job/1931234567.shtml', source: 'liepin', title: '架构师', company: 'B 公司' },
+  ]
+  const engineStub = {
+    dataDir: dir,
+    defaultCity: '北京',
+    defaultAccountId: 'personal',
+    run: async (command) => (command === 'search' ? { jobs } : command === 'detail' ? { status: 'ok', platform: 'zhipin', detail: { jobDescription: '岗位职责……' } } : {}),
+  }
+  const core = new JobsRemoteCore(engineStub)
+  for (const m of ['cacheList', 'cacheGet', 'cacheRemove', 'cacheClear', 'resumeList', 'resumeGet', 'resumeSave', 'resumeDelete', 'watchConditionList', 'watchConditionSave', 'watchConditionDelete', 'watchConditionRun']) {
+    assert.equal(typeof core[m], 'function', `missing remote method ${m}`)
+  }
+
+  // search interception records the sighting (deduped by URL)
+  await core.search({ keyword: '前端' })
+  await new Promise((r) => setImmediate(r))
+  let list = await core.cacheList()
+  assert.equal(list.total, 2, 'same-URL jobs must collapse to one record')
+  assert.equal(list.jobs.find((j) => j.url === jobs[0].jobDetail).seenCount, 2)
+  assert.ok(list.jobs.every((j) => j.updatedAt && j.firstSeenAt), 'cache entries must carry firstSeenAt/updatedAt')
+  assert.ok(list.jobs.every((j) => j.jd === undefined), 'cacheList must not ship full JD payloads')
+
+  // detail interception caches the JD text
+  await core.detail({ url: jobs[0].jobDetail })
+  await new Promise((r) => setImmediate(r))
+  const got = await core.cacheGet({ url: jobs[0].jobDetail })
+  assert.equal(got.hasJd, true)
+  assert.match(got.jd, /岗位职责/)
+
+  // resumes round-trip
+  const saved = await core.resumeSave({ name: '主力版', type: '技术岗', scenario: '技术岗', html: '<html><body>hi</body></html>' })
+  assert.ok(typeof saved.id === 'string' && saved.id.length > 0)
+  assert.equal(saved.type, '技术岗')
+  let resumes = await core.resumeList()
+  assert.equal(resumes.total, 1)
+  assert.equal(resumes.resumes[0].html, undefined, 'resumeList must not ship html bodies')
+  assert.equal(resumes.resumes[0].type, '技术岗')
+  assert.equal(resumes.resumes[0].textChars, 2)
+  assert.ok(resumes.resumes[0].atsScore < 70, 'short placeholder resume should not look ATS-ready')
+  assert.ok(resumes.resumes[0].atsIssues.length > 0)
+  const full = await core.resumeGet({ id: saved.id })
+  assert.equal(full.type, '技术岗')
+  assert.match(full.html, /<body>hi<\/body>/)
+  const saved2 = await core.resumeSave({ id: saved.id, name: '主力版 v2', type: '技术岗', scenario: '技术岗', html: '<html><body>v2</body></html>' })
+  resumes = await core.resumeList()
+  assert.equal(resumes.total, 1, 'resave must update, not duplicate')
+  await core.resumeDelete({ id: saved2.id })
+  assert.equal((await core.resumeList()).total, 0)
+
+  // clear & remove
+  await core.cacheRemove({ url: jobs[1].jobDetail })
+  assert.equal((await core.cacheList()).total, 1)
+  await core.cacheClear()
+  assert.equal((await core.cacheList()).total, 0)
+})
+
+function createScheduleStub() {
+  const tasks = new Map()
+  let seq = 0
+  const nowIso = () => new Date(Date.now() + 3_600_000).toISOString()
+  return {
+    tasks,
+    async create(req) {
+      const id = `schedule-test-${++seq}`
+      const task = {
+        id,
+        title: req.title,
+        prompt: req.prompt,
+        timing: req.timing,
+        target: { kind: 'new_once', sessionId: `session-test-${seq}` },
+        status: 'active',
+        scheduledAt: nowIso(),
+      }
+      tasks.set(id, task)
+      return task
+    },
+    async view({ id }) {
+      return tasks.get(id) ?? { id, code: 'schedule_not_found' }
+    },
+    async edit(req) {
+      const task = tasks.get(req.id)
+      if (!task) return { id: req.id, code: 'schedule_not_found' }
+      if (req.action === 'delete') {
+        tasks.delete(req.id)
+        return { id: req.id, deleted: true }
+      }
+      const patch = req.patch ?? {}
+      if (patch.title !== undefined) task.title = patch.title
+      if (patch.prompt !== undefined) task.prompt = patch.prompt
+      if (patch.timing !== undefined) task.timing = patch.timing
+      if (patch.active === false) task.status = 'paused'
+      if (patch.active === true) task.status = 'active'
+      task.scheduledAt = task.status === 'active' ? nowIso() : task.scheduledAt
+      return task
+    },
+    async run({ id }) {
+      return tasks.get(id) ?? { id, code: 'schedule_not_found' }
+    },
+  }
+}
+
+test('watch conditions bind to DSH Schedule (daily/weekly only) and trigger the LLM task', async () => {
+  const { JobsRemoteCore } = await import('../lib/remote.js')
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-jobs-watch-'))
+  const engineStub = {
+    dataDir: dir,
+    defaultCity: '北京',
+    defaultAccountId: 'personal',
+    calls: [],
+    run: async (command) => {
+      engineStub.calls.push(command)
+      return {}
+    },
+  }
+  const schedule = createScheduleStub()
+  const core = new JobsRemoteCore(engineStub, undefined, () => schedule)
+
+  const saved = await core.watchConditionSave({
+    keyword: 'FDE', city: '北京', platforms: ['zhipin', 'liepin'],
+    frequency: 'daily', time: '09:30', timeZone: 'Asia/Shanghai',
+  })
+  assert.equal(saved.ok, true)
+  assert.ok(typeof saved.condition.id === 'string')
+  assert.equal(saved.condition.enabled, true)
+  assert.equal(saved.condition.time, '09:30')
+  assert.ok(saved.condition.scheduleId, 'condition must persist a DSH schedule id')
+  assert.equal(saved.condition.scheduleStatus, 'active')
+  assert.ok(Date.parse(saved.condition.nextRunAt) > Date.now(), 'daily condition must have a future nextRunAt')
+  const task = schedule.tasks.get(saved.condition.scheduleId)
+  assert.equal(task.timing.kind, 'daily')
+  assert.equal(task.timing.daily.time, '09:30:00.000')
+  assert.match(task.prompt, /jobs_watch_check/)
+
+  let list = await core.watchConditionList()
+  assert.equal(list.scheduleReady, true)
+  assert.equal(list.total, 1)
+  assert.equal(list.conditions[0].keyword, 'FDE')
+  assert.equal(list.conditions[0].city, '北京')
+  assert.equal(list.conditions[0].scheduleStatus, 'active')
+
+  const paused = await core.watchConditionSave({ id: saved.condition.id, enabled: false })
+  assert.equal(paused.condition.enabled, false)
+  assert.equal(paused.condition.nextRunAt, null, 'paused condition must not have nextRunAt')
+  assert.equal(schedule.tasks.get(saved.condition.scheduleId).status, 'paused')
+
+  const weekly = await core.watchConditionSave({
+    id: saved.condition.id, frequency: 'weekly', time: '18:00', weekdays: [1, 3], enabled: true,
+  })
+  assert.equal(weekly.condition.frequency, 'weekly')
+  assert.deepEqual(weekly.condition.weekdays, [1, 3])
+  const weeklyTask = schedule.tasks.get(saved.condition.scheduleId)
+  assert.equal(weeklyTask.timing.kind, 'weekly')
+  assert.deepEqual(weeklyTask.timing.weekly.weekdays, [1, 3])
+  assert.equal(weeklyTask.status, 'active')
+
+  const run = await core.watchConditionRun({ id: saved.condition.id })
+  assert.equal(run.ok, true)
+  assert.equal(run.result.triggered, true)
+  assert.equal(engineStub.calls.length, 0, 'manual patrol must go through DSH Schedule + LLM, not the engine directly')
+  list = await core.watchConditionList()
+  assert.equal(list.conditions[0].lastStatus, 'triggered')
+
+  const removed = await core.watchConditionDelete({ id: saved.condition.id })
+  assert.equal(removed.removed, true)
+  assert.equal(removed.scheduleDeleted, true)
+  assert.equal(schedule.tasks.size, 0)
+  assert.equal((await core.watchConditionList()).total, 0)
 })
 
 test('dsh-jobs client.js build artifact wraps in DSH __ModuleLoader__ IIFE and registers main + sidebar slots', () => {

@@ -1,28 +1,23 @@
 /**
  * dsh-jobs — sidebar entry glyph & inline brand mark.
  *
- * Follows DSH's sidebar.panellist contract: the sidebar owns the row <button>,
- * so PanelEntry renders ONLY the crisp 18x18 icon glyph using currentColor.
+ * Uses the find-jobs skill logo (see src/client/logo.ts). Follows DSH's
+ * sidebar.panellist contract: the sidebar owns the row <button>, so
+ * PanelEntry renders ONLY the 18x18 glyph.
  */
 import * as React from 'react'
+import { FIND_JOBS_LOGO } from './logo'
 
 export function JobsMark({ size = 18 }: { size?: number }) {
   return (
-    <svg
+    <img
+      src={FIND_JOBS_LOGO}
       width={size}
       height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="8.5" />
-      <polygon points="15.8 8.2 13.4 13.4 8.2 15.8 10.6 10.6 15.8 8.2" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.1" fill="var(--dsw-alias-bg-base, #ffffff)" stroke="none" />
-    </svg>
+      alt=""
+      draggable={false}
+      style={{ display: 'block', width: size, height: size, borderRadius: size >= 24 ? Math.round(size * 0.22) : Math.round(size * 0.18) }}
+    />
   )
 }
 

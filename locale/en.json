@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Jobs Workbench",
-    "description": "All-site job search, application tracker, and scheduled watch-loop workbench across BOSS Zhipin, Liepin, 51job, and Zhaopin with raw-CDP capture and coverage diagnostics."
+    "title": "Find Jobs",
+    "description": "Find jobs in DSH across BOSS Zhipin, Liepin, 51job, and Zhaopin — live search, scheduled watches, and application tracking, with a local job cache, one-click session chat, and multiple HTML resumes with PDF export."
   }
 }

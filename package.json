@@ -1,8 +1,8 @@
 {
   "name": "dsh-jobs",
-  "version": "0.1.4",
-  "description": "All-site job-search, application tracker, and watch-loop workbench for the DeepSeek Harness (dsh) across BOSS Zhipin, Liepin, 51job, and Zhaopin — with native DSH web UI, agent tools, and raw-CDP browser capture.",
-  "icon": "./icon.svg",
+  "version": "0.1.5",
+  "description": "All-site job search, application tracker, and new-job watch for the DeepSeek Harness (dsh) across BOSS Zhipin, Liepin, 51job, and Zhaopin — with a native DSH Find Jobs panel, agent tools, local job cache, HTML resumes, and raw-CDP browser capture.",
+  "icon": "./icon.png",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -19,6 +19,7 @@
     "locale",
     "skills",
     "icon.svg",
+    "icon.png",
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
@@ -87,7 +88,8 @@
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-theme",
-        "@deepseek-ai/dsh-client-ui-layout"
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
   }

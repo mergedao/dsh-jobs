@@ -3,19 +3,19 @@
  *
  * Mounts:
  *  - `main` (key: 'dsh-jobs'): native master-detail job workbench
- *  - `sidebar.panellist` (id: 'dsh-jobs'): crisp 18px sidebar glyph (no nested button)
+ *  - `sidebar.panellist` (id: 'dsh-jobs'): sidebar glyph using the find-jobs logo
  *
  * @module src/client/index
  */
 
 import * as React from 'react'
 import cssText from './styles.css'
-import { JobsApp, type RpcCaller } from './app'
+import { JobsApp, PanelBoundary, type RpcCaller, type SessionOpener } from './app'
 import { PanelEntry } from './brand-mark'
 
 const NS = 'dsh-jobs'
 
-export const inject = ['connection', 'slots', 'locale', 'theme', 'layout']
+export const inject = ['connection', 'slots', 'locale', 'theme', 'layout', 'uiWorkspace']
 
 function createRpcCaller(ctx: any): RpcCaller {
   return async (method: string, payload?: Record<string, unknown>) => {
@@ -34,8 +34,23 @@ function createRpcCaller(ctx: any): RpcCaller {
   }
 }
 
+/** 打开一个新的 DSH 会话，并把岗位上下文预填到输入框，用户可直接发消息开始聊。 */
+function createSessionOpener(ctx: any): SessionOpener {
+  const uiWorkspace = ctx.get('uiWorkspace')
+  if (!uiWorkspace || typeof uiWorkspace.startSession !== 'function') {
+    throw new Error('会话服务不可用')
+  }
+  return (prompt: string) => {
+    uiWorkspace.startSession(undefined, { prompt, whenDraftExists: 'replace' })
+  }
+}
+
 export function apply(ctx: any): void {
   const callRpc = createRpcCaller(ctx)
+  let openSession: SessionOpener | undefined
+  try {
+    openSession = createSessionOpener(ctx)
+  } catch { /* 会话服务缺席时，面板照常使用，只是不显示「打开会话」 */ }
 
   ctx.effect(() => {
     const styleEl = document.createElement('style')
@@ -49,7 +64,11 @@ export function apply(ctx: any): void {
   if (slots) {
     ctx.effect(() => slots.inject('main', () => slots.register(
       { name: 'main', key: NS, registrant: NS },
-      () => React.createElement(JobsApp, { callRpc }),
+      () => React.createElement(
+        PanelBoundary,
+        null,
+        React.createElement(JobsApp, { callRpc, openSession }),
+      ),
     )), `${NS}: main panel`)
 
     ctx.effect(() => slots.inject('sidebar.panellist', () => slots.register(

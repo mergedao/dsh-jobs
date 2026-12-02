@@ -44,12 +44,14 @@
 
 ### 浏览器连接、沙箱止损与登录引导
 
-1. **先做 1 次 `doctor` 预检**：开场先运行 `node "<dir>/scripts/jobs.cjs" doctor '{}'` 检查 Node、本机 Chrome/Edge 与 CDP 连接状态。
-2. **沙箱 / 启动失败标准止损流程（含宿主 20 秒回收）**：
-   - 若 `open-browser` 或 `login` 返回 `status: "manual_required"`（含 `sandbox_or_gpu_crash`、`browser_exited_during_login` 等），或 `open-browser` 成功后短时间内（如 20 秒内）端口 `9223` 又断开（宿主沙箱自动回收后台进程），**立即停止再次尝试拉起浏览器（严禁连续重试多次）**；
+1. **先做 1 次 `doctor` 预检（三层探活 + helper 状态）**：开场先运行 `node "<dir>/scripts/jobs.cjs" doctor '{}'` 检查 Node、`cdpStatus`（三层探活区分 `connected` / `cdp_down` / `cdp_foreign_process` / `cdp_wrong_profile`）与 `helperStatus`（`ok` / `helper_absent` / `helper_token_bad`）。
+   - 若 `cdpStatus` 为 `cdp_foreign_process` 或 `cdp_wrong_profile`：**严禁杀掉占用端口的进程**，明确告知用户 9223 被其他程序/另一个 Chrome profile 占用，建议设置 `MCP_JOBS_CDP_PORT=9277` 换端口或关闭冲突实例。
+   - 若 `helperStatus` 为 `helper_token_bad`：提示用户在沙盒外终端重新执行一次 `install-helper` 更新密钥。
+2. **沙箱 / 启动失败标准止损流程（含双通道兜底）**：
+   - 若 `open-browser` 或 `login` 返回 `status: "manual_required"`（含 `no_gui_session`、`helper_token_bad`、`sandbox_or_gpu_crash`、`browser_exited_during_login`、`cdp_foreign_process`、`cdp_wrong_profile` 等），或 `open-browser` 成功后短时间内端口 `9223` 又断开，**立即停止再次尝试拉起浏览器（严禁连续重试多次，也严禁在非 GUI 会话强行 spawn 制造透明死窗口）**；
    - **禁止**在失败后自行探测其他未配置的本地调试端口（如扫描 9222/9224 等），也**禁止**在脚本里搜索 `mock` / `offline` 等不存在的模式；
    - **区分两种处理**：
-     - 本机桌面交互环境（返回了 `launchCommand` 且用户可在终端运行）：直接把脚本返回的 `launchCommand`（已自带 `--profile-directory="Default" --disable-fre`，不弹个人资料选择页）交给用户在独立终端执行一次让专用 Chrome 常驻，并说明用户回复「开好了」后立刻接管剩余平台登录与四站补齐；
+     - 本机桌面交互环境：若已安装常驻 `helper`，脚本会自动走 helper 代拉（≤2s 就绪）；若 `helper` 未装，直接引导用户双击桌面的「找工作浏览器」或把脚本返回的 `launchCommand` / `install-helper` 给用户在独立终端运行一次让专用 Chrome 常驻，用户回复「开好了」后立刻接管剩余平台登录与四站补齐；
      - 无图形界面沙箱 / 无人值守场景：将 `launchCommand` 附在文末作为可选后续方案，同时**本轮立刻转入 L2 降级通道**（免登录接口 + 公开页 + 官方域名公开检索）完成岗位明细交付。
 3. **前台可交互环境下的明确登录引导与安全验证**：
    - 当 `doctor` 确认本机有可用 Chrome/Edge 且处于前台交互会话时：
@@ -76,7 +78,7 @@
 1. **草稿与建档**：用 `draft` 起草沟通文案；用 `prepare-apply` 建档待投（`prepared`），把草稿和官方链接交给用户，由用户在原站核对后亲自提交。
 2. **提交预检、状态与回执**：运行 `status` 查看待投递和最近核对时间；调用 `login-confirmed` 补记人工登录确认；如需记录完整提交链路，依次调用 `preflight` → 用户原站提交 → 调用 `receipt`（确认未提交时调用 `attempt-void` 撤销尝试），调用 `actions-log` 与 `applications` 查历史记录。
 3. **本地档案、动态同步与数据权利**：用 `my-profile` 保存基础个人经历/简历摘要（用于岗位匹配筛选，不做复杂多版本简历拆解），`sync` 与 `feedback-import` 写入原站观察到的投递与回复动态，`data-export` / `data-clear` 导出或清除本机数据。
-4. **定时巡检（`watch-check` / `feedback-check`）**：
+4. **巡岗（`watch-check` / `feedback-check`）**：面板里一条巡岗条件 = 一组搜索条件（关键词 / 城市 / 平台）+ 频率，由插件调度器到点执行 `watch-check`；Agent 手动调用 `jobs_watch_check` 只算一次巡岗，不会自动新增或修改面板条件。
    - 定时任务日报必须列出「**实际覆盖平台 + 条数 + 未覆盖平台 + 覆盖状态**」；只要有任意平台未覆盖（`captureFailed` / `needsLogin` / `needsVerification` / `failed`），覆盖状态写「**部分覆盖**」，未覆盖平台写「**本轮未覆盖**」，绝不写「无新增岗位」。
    - 通知交付后用 `watch-ack` / `feedback-ack` 确认游标；仅当用户明确要求重建基线时运行 `watch-reset`。
 
