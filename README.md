@@ -1,5 +1,7 @@
 <h1 align="center">dsh-jobs</h1>
 
+[![腾讯 WorkBuddy](https://raw.githubusercontent.com/dushaobindoudou/dsh-plugin/main/assets/tencent-promo/tencent-workbuddy.png)](https://curl.qcloud.com/kmsgnXbm) [![腾讯云国际站](https://raw.githubusercontent.com/dushaobindoudou/dsh-plugin/main/assets/tencent-promo/tencent-cloud.png)](https://curl.qcloud.com/LwGF7bzd)
+
 <p align="center"><strong>在 DeepSeek Harness（dsh）里打开「找工作」面板，查职位、跟投递、盯新岗。</strong></p>
 
 <p align="center">BOSS 直聘 · 猎聘 · 前程无忧（51job）· 智联招聘</p>
@@ -22,7 +24,7 @@
 
 ## 安装与挂载
 
-**`dsh-jobs` 是面向 DeepSeek Harness（`dsh`）的原生找工作插件**，内置零 Playwright 裸 CDP 采集引擎、DSH 原生 Web UI「找工作」面板、9 个 Agent Tools、`/jobs` 斜杠命令、本地岗位缓存与 HTML 简历库，以及同步版 [SKILL.md](skills/find-jobs/SKILL.md)。需要 **Node.js 22.12+**。
+**`dsh-jobs` 是面向 DeepSeek Harness（`dsh`）的原生找工作插件**，内置零 Playwright / 零 Runtime 域裸 CDP 采集引擎（BOSS 支持暖页末响应去降级 + 滚动自动加载 + 8 维服务端原生筛选）、DSH 原生 Web UI「找工作」面板、13 个 Agent Tools、`/jobs` 斜杠命令、本地岗位缓存与 HTML 简历库，以及专为 DSH 优化的 [SKILL.md](skills/find-jobs/SKILL.md)。需要 **Node.js 22.12+**。
 
 ### 作为 DSH 插件安装
 
@@ -63,15 +65,19 @@ dsh plugin install dsh-jobs
 
 | 工具名 | 用途 |
 | --- | --- |
-| `jobs_search` | 从 BOSS 直聘、猎聘、51job、智联原站实时搜岗，自动区分登录失效与抓包超时，抓包失败自动降级读已渲染 DOM |
+| `jobs_search` | 从 BOSS 直聘、猎聘、51job、智联原站实时搜岗（BOSS 滚动加载 + 8 维服务端原生筛选），自动区分登录失效与抓包超时，抓包失败自动降级读已渲染 DOM |
 | `jobs_detail` | 读取官方职位详情页完整 JD |
 | `jobs_profile_status` | 查看 CDP 连接、持久化 Profile 及四站 Cookie 线索（页面真实渲染状态优先） |
 | `jobs_login` | 在持久化 Profile 的真实浏览器打开官方登录页并持续监听登录状态（仅前台交互使用） |
 | `jobs_open_browser` | 沿用原 Profile 打开/置前真实浏览器，用于重开浏览器或人工处理安全验证 |
-| `jobs_login_status` | 对比 Cookie 基线判定四站登录状态与变化 |
+| `jobs_login_status` | 对比 Cookie 基线判定四站登录状态与变化（支持按 `platform` 过滤） |
 | `jobs_applications` | 分平台与 `accountId` 查询本地投递追踪记录 |
 | `jobs_prepare_apply` | 为目标岗位本地建档待投（`prepared`） |
 | `jobs_watch_check` | 按指定关键词/城市/平台执行一次巡岗，返回新增岗位与 `coverageSummary` |
+| `jobs_resume_list` | 查看本地简历列表（名称、类型、场景、字数、ATS 评分） |
+| `jobs_resume_get` | 读取指定简历的完整 HTML 内容 |
+| `jobs_resume_save` | 新建或更新本地简历（编辑已有简历时传 `id`） |
+| `jobs_resume_delete` | 删除指定本地简历 |
 
 ### 斜杠命令
 
@@ -99,7 +105,7 @@ npm test        # 运行 Host 插件、Tools、/jobs 命令、引擎与 client.j
 
 ## English
 
-**dsh-jobs** is a native DeepSeek Harness (`dsh`) plugin for all-site job search, application tracking, and scheduled new-job watch loops across BOSS Zhipin, Liepin, 51job, and Zhaopin. It ships a native DSH Web UI workbench (`sidebar.panellist` + `main`) with local job caching (deduped by URL with refreshed timestamps, user-clearable), one-click "open a session about this job", a multi-resume HTML library with PDF export, 9 agent tools (`jobs_*`), the `/jobs` slash command, and a zero-Playwright raw-CDP capture engine with rendered-DOM fallback and explicit coverage diagnostics.
+**dsh-jobs** is a native DeepSeek Harness (`dsh`) plugin for all-site job search, application tracking, and scheduled new-job watch loops across BOSS Zhipin, Liepin, 51job, and Zhaopin. It ships a native DSH Web UI workbench (`sidebar.panellist` + `main`) with local job caching (deduped by URL with refreshed timestamps, user-clearable), one-click "open a session about this job", a multi-resume HTML library with PDF export, 13 agent tools (`jobs_*`), the `/jobs` slash command, and a zero-Playwright / zero-Runtime raw-CDP capture engine (with BOSS scroll pagination, 8-dimension server-side filtering, rendered-DOM fallback, and explicit coverage diagnostics).
 
 ## License
 
