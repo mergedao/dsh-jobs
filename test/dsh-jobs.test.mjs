@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, mkdtempSync } from 'node:fs'
+import { readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -8,7 +8,7 @@ import { apply, name } from '../index.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('dsh-jobs host plugin registers 9 agent tools, /jobs command, bundled skill, and runs engine commands', async () => {
+test('dsh-jobs host plugin registers 13 agent tools, /jobs command, bundled skill, and runs engine commands', async () => {
   assert.equal(name, 'dsh-jobs')
   const registeredTools = []
   const registeredCommands = []
@@ -26,6 +26,7 @@ test('dsh-jobs host plugin registers 9 agent tools, /jobs command, bundled skill
 
   const { remote } = apply(mockCtx, { defaultCity: '北京', defaultAccountId: 'personal' })
   const toolNames = registeredTools.map((t) => t.name)
+  assert.equal(toolNames.length, 13, 'must register all 13 agent tools')
   for (const expected of [
     'jobs_search',
     'jobs_detail',
@@ -36,9 +37,19 @@ test('dsh-jobs host plugin registers 9 agent tools, /jobs command, bundled skill
     'jobs_applications',
     'jobs_prepare_apply',
     'jobs_watch_check',
+    'jobs_resume_list',
+    'jobs_resume_get',
+    'jobs_resume_save',
+    'jobs_resume_delete',
   ]) {
     assert.ok(toolNames.includes(expected), `missing tool ${expected}`)
   }
+  const searchTool = registeredTools.find((t) => t.name === 'jobs_search')
+  for (const param of ['industry', 'scale', 'stage', 'area', 'jobType', 'maxScrolls', 'minPerPlatform', 'allowPublicSamples']) {
+    assert.ok(searchTool.parameters.properties[param], `jobs_search must expose ${param}`)
+  }
+  const openBrowserTool = registeredTools.find((t) => t.name === 'jobs_open_browser')
+  assert.deepEqual(openBrowserTool.parameters.properties.purpose.enum, ['login', 'verify', 'search', 'reopen'])
   // DSH 0.2.x 工具契约：必须带 parameters + output { schema, render }，不能是旧 inputSchema。
   for (const tool of registeredTools) {
     assert.ok(tool.parameters && typeof tool.parameters === 'object', `${tool.name} must declare parameters`)
@@ -82,10 +93,9 @@ test('dsh-jobs package.json and locales satisfy DSH marketplace discovery contra
   assert.ok(en.meta?.title && en.meta?.description)
 })
 
-test('dsh-jobs ships valid cordis.patch.yml, SKILL.md, icons, and bundled engine', () => {
+test('dsh-jobs ships valid cordis.patch.yml, SKILL.md, icon.png, and bundled engine', () => {
   const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
   assert.match(patch, /name: dsh-jobs/)
-  assert.equal(existsSync(join(ROOT, 'icon.svg')), true)
   // find-jobs skill logo shipped as package icon (PNG, must stay under 256 KiB).
   const iconPng = readFileSync(join(ROOT, 'icon.png'))
   assert.ok(iconPng.length > 0 && iconPng.length <= 256 * 1024, 'icon.png must be within the 256 KiB limit')
@@ -98,45 +108,93 @@ test('dsh-jobs ships valid cordis.patch.yml, SKILL.md, icons, and bundled engine
   assert.match(skill, /部分覆盖/)
 })
 
-test('dsh-jobs remote exposes cache & resume RPCs and dedupes job sightings by URL', async () => {
+test('dsh-jobs remote exposes cache & resume RPCs and dedupes job sightings by URL', async (t) => {
   const { JobsRemoteCore } = await import('../lib/remote.js')
   const dir = mkdtempSync(join(tmpdir(), 'dsh-jobs-store-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const jobs = [
     { jobDetail: 'https://www.zhipin.com/job_detail/abc.html', source: 'zhipin', title: '前端工程师', company: 'A 公司', salary: '30-50K', address: '北京' },
     { jobDetail: 'https://www.zhipin.com/job_detail/abc.html', source: 'zhipin', title: '前端工程师', company: 'A 公司' },
     { jobDetail: 'https://www.liepin.com/job/1931234567.shtml', source: 'liepin', title: '架构师', company: 'B 公司' },
   ]
+  const seenPayloads = []
   const engineStub = {
     dataDir: dir,
     defaultCity: '北京',
     defaultAccountId: 'personal',
-    run: async (command) => (command === 'search' ? { jobs } : command === 'detail' ? { status: 'ok', platform: 'zhipin', detail: { jobDescription: '岗位职责……' } } : {}),
+    run: async (command, payload) => {
+      seenPayloads.push({ command, payload })
+      if (command === 'search') return { jobs }
+      if (command === 'detail') {
+        if (payload.url.includes('fail')) return { status: 'login_required', platform: 'zhipin' }
+        return { status: 'ok', platform: 'zhipin', detail: { jobDescription: '岗位职责……' } }
+      }
+      if (command === 'prepare-apply') {
+        if (payload.url.includes('fail')) return { ok: false, error: 'invalid url' }
+        return { status: 'prepared' }
+      }
+      if (command === 'login-status') {
+        return { browser: { connected: true }, platforms: [{ platform: 'zhipin' }, { platform: 'liepin' }] }
+      }
+      if (command === 'watch-check') {
+        return {
+          watchId: 'abc123456789',
+          newJobs: [],
+          sources: [
+            { source: 'zhipin', status: 'ok', count: 10 },
+            { source: 'liepin', status: 'login_required', count: 0 },
+          ],
+        }
+      }
+      return {}
+    },
   }
   const core = new JobsRemoteCore(engineStub)
   for (const m of ['cacheList', 'cacheGet', 'cacheRemove', 'cacheClear', 'resumeList', 'resumeGet', 'resumeSave', 'resumeDelete', 'watchConditionList', 'watchConditionSave', 'watchConditionDelete', 'watchConditionRun']) {
     assert.equal(typeof core[m], 'function', `missing remote method ${m}`)
   }
 
-  // search interception records the sighting (deduped by URL)
+  // search interception awaits cache write (no setImmediate race needed)
   await core.search({ keyword: '前端' })
-  await new Promise((r) => setImmediate(r))
   let list = await core.cacheList()
   assert.equal(list.total, 2, 'same-URL jobs must collapse to one record')
   assert.equal(list.jobs.find((j) => j.url === jobs[0].jobDetail).seenCount, 2)
   assert.ok(list.jobs.every((j) => j.updatedAt && j.firstSeenAt), 'cache entries must carry firstSeenAt/updatedAt')
   assert.ok(list.jobs.every((j) => j.jd === undefined), 'cacheList must not ship full JD payloads')
 
-  // detail interception caches the JD text
+  // nationwide search (city: "") must NOT be forced to defaultCity
+  await core.search({ keyword: '前端', city: '' })
+  assert.equal(seenPayloads.at(-1).payload.city, '')
+
+  // profileStatus with platform defaults accountId; loginStatus filters by platform
+  await core.profileStatus({ platform: 'zhipin' })
+  assert.equal(seenPayloads.at(-1).payload.accountId, 'personal')
+  const filteredLogin = await core.loginStatus({ platform: 'zhipin' })
+  assert.deepEqual(filteredLogin.platforms.map((p) => p.platform), ['zhipin'])
+
+  // watchCheck always surfaces coverageSummary and respects city: ""
+  const watchRes = await core.watchCheck({ keyword: '前端', city: '' })
+  assert.equal(seenPayloads.at(-1).payload.city, '')
+  assert.equal(watchRes.coverageSummary.status, 'partial')
+  assert.deepEqual(watchRes.coverageSummary.coveredPlatforms, ['zhipin'])
+  assert.deepEqual(watchRes.coverageSummary.uncoveredPlatforms, ['liepin'])
+
+  // detail interception caches JD on ok, and must NOT pollute cache on login_required
   await core.detail({ url: jobs[0].jobDetail })
-  await new Promise((r) => setImmediate(r))
   const got = await core.cacheGet({ url: jobs[0].jobDetail })
   assert.equal(got.hasJd, true)
   assert.match(got.jd, /岗位职责/)
+  await core.detail({ url: 'https://www.zhipin.com/job_detail/fail.html' })
+  assert.equal((await core.cacheGet({ url: 'https://www.zhipin.com/job_detail/fail.html' })).ok, false)
 
-  // resumes round-trip
-  const saved = await core.resumeSave({ name: '主力版', type: '技术岗', scenario: '技术岗', html: '<html><body>hi</body></html>' })
+  // failed prepareApply must NOT write appliedAt into cache
+  await core.prepareApply({ platform: 'zhipin', url: 'https://www.zhipin.com/job_detail/fail.html', title: 'Bad' })
+  assert.equal((await core.cacheGet({ url: 'https://www.zhipin.com/job_detail/fail.html' })).ok, false)
+
+  // resumes round-trip + preserve type/scenario on update + infer type when omitted
+  const saved = await core.resumeSave({ name: 'AI 工程师简历', scenario: 'AI 岗', html: '<html><body>hi</body></html>' })
   assert.ok(typeof saved.id === 'string' && saved.id.length > 0)
-  assert.equal(saved.type, '技术岗')
+  assert.equal(saved.type, '技术岗', 'must infer 技术岗 when type omitted')
   let resumes = await core.resumeList()
   assert.equal(resumes.total, 1)
   assert.equal(resumes.resumes[0].html, undefined, 'resumeList must not ship html bodies')
@@ -147,11 +205,16 @@ test('dsh-jobs remote exposes cache & resume RPCs and dedupes job sightings by U
   const full = await core.resumeGet({ id: saved.id })
   assert.equal(full.type, '技术岗')
   assert.match(full.html, /<body>hi<\/body>/)
-  const saved2 = await core.resumeSave({ id: saved.id, name: '主力版 v2', type: '技术岗', scenario: '技术岗', html: '<html><body>v2</body></html>' })
+  const saved2 = await core.resumeSave({ id: saved.id, name: 'AI 工程师简历 v2', html: '<html><body>v2</body></html>' })
+  assert.equal(saved2.type, '技术岗', 'updating without type must preserve existing type')
+  assert.equal(saved2.scenario, 'AI 岗', 'updating without scenario must preserve existing scenario')
   resumes = await core.resumeList()
   assert.equal(resumes.total, 1, 'resave must update, not duplicate')
   await core.resumeDelete({ id: saved2.id })
   assert.equal((await core.resumeList()).total, 0)
+
+  // JobsStore.mutate must propagate errors instead of swallowing them
+  await assert.rejects(() => core.store.saveWatchCondition({}), /巡岗条件需要关键词/)
 
   // clear & remove
   await core.cacheRemove({ url: jobs[1].jobDetail })
@@ -205,9 +268,10 @@ function createScheduleStub() {
   }
 }
 
-test('watch conditions bind to DSH Schedule (daily/weekly only) and trigger the LLM task', async () => {
+test('watch conditions bind to DSH Schedule (daily/weekly only) and trigger the LLM task', async (t) => {
   const { JobsRemoteCore } = await import('../lib/remote.js')
   const dir = mkdtempSync(join(tmpdir(), 'dsh-jobs-watch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const engineStub = {
     dataDir: dir,
     defaultCity: '北京',
@@ -249,12 +313,18 @@ test('watch conditions bind to DSH Schedule (daily/weekly only) and trigger the 
   assert.equal(paused.condition.nextRunAt, null, 'paused condition must not have nextRunAt')
   assert.equal(schedule.tasks.get(saved.condition.scheduleId).status, 'paused')
 
+  // Fallback recreate when existing schedule disappeared must still honor enabled: false
+  schedule.tasks.delete(saved.condition.scheduleId)
+  const pausedRecreated = await core.watchConditionSave({ id: saved.condition.id, enabled: false })
+  assert.equal(pausedRecreated.condition.enabled, false)
+  assert.equal(schedule.tasks.get(pausedRecreated.condition.scheduleId).status, 'paused')
+
   const weekly = await core.watchConditionSave({
     id: saved.condition.id, frequency: 'weekly', time: '18:00', weekdays: [1, 3], enabled: true,
   })
   assert.equal(weekly.condition.frequency, 'weekly')
   assert.deepEqual(weekly.condition.weekdays, [1, 3])
-  const weeklyTask = schedule.tasks.get(saved.condition.scheduleId)
+  const weeklyTask = schedule.tasks.get(weekly.condition.scheduleId)
   assert.equal(weeklyTask.timing.kind, 'weekly')
   assert.deepEqual(weeklyTask.timing.weekly.weekdays, [1, 3])
   assert.equal(weeklyTask.status, 'active')

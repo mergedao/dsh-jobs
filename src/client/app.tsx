@@ -257,6 +257,36 @@ function buildSessionPrompt(job: any, jd?: string | null): string {
   return lines.join('\n')
 }
 
+function sanitizeResumeHtml(html: string): string {
+  return String(html ?? '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2')
+}
+
+function assertRpcOk(res: any, fallback: string) {
+  if (res && typeof res === 'object' && res.ok === false) {
+    throw new Error(String(res.error || res.message || fallback))
+  }
+}
+
+function computeCoverageSummary(sources: any[]) {
+  const list = Array.isArray(sources) ? sources : []
+  const coveredPlatforms = list
+    .filter((s: any) => !s?.partial && (s?.status === 'ok' || s?.status === 'empty'))
+    .map((s: any) => s.source)
+  const uncoveredPlatforms = list
+    .filter((s: any) => !coveredPlatforms.includes(s.source))
+    .map((s: any) => s.source)
+  const countsByPlatform = Object.fromEntries(list.map((s: any) => [s.source, Number(s?.count) || 0]))
+  return {
+    status: coveredPlatforms.length === list.length && list.length > 0 ? 'full' : coveredPlatforms.length > 0 ? 'partial' : 'none',
+    coveredPlatforms,
+    uncoveredPlatforms,
+    countsByPlatform,
+  }
+}
+
 /** 面板级错误边界：任何渲染错误只影响本面板，不再白掉整个 GUI。 */
 export class PanelBoundary extends React.Component<{ children: React.ReactNode }, { err: unknown }> {
   state = { err: null as unknown }
@@ -297,6 +327,10 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
   const [city, setCity] = React.useState('北京')
   const [salary, setSalary] = React.useState('')
   const [workYear, setWorkYear] = React.useState('')
+  const [education, setEducation] = React.useState('')
+  const [industry, setIndustry] = React.useState('')
+  const [area, setArea] = React.useState('')
+  const [maxScrolls, setMaxScrolls] = React.useState('')
   const [showFilters, setShowFilters] = React.useState(false)
   const [selectedPlatforms, setSelectedPlatforms] = React.useState<Platform[]>(['zhipin', 'liepin', '51job', 'zhaopin'])
 
@@ -388,20 +422,30 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
     checkedAutoRef.current.add(key)
     try { sessionStorage.setItem(AUTO_CHECKED_KEY, JSON.stringify([...checkedAutoRef.current])) } catch { /* ignore */ }
   }
-  // 静默登录检测：自动监听用，不弹 notice、不走 loading，避免面板闪烁。
+  const appsReqSeqRef = React.useRef(0)
+  const previewReqSeqRef = React.useRef(0)
+  const cacheJdInFlightRef = React.useRef<Set<string>>(new Set())
+
+  // 静默登录检测：自动监听用，不弹 notice、不走 loading，且使用 checkOnly 避免前台抢焦点。
   const silentLoginCheck = async (platform: Platform) => {
     try {
-      await callRpc('login', { platform, waitSeconds: 10 })
+      await callRpc('login', { platform, waitSeconds: 0, checkOnly: true })
     } catch { /* 静默失败，留给手动重试 */ }
     try { await refreshProfile() } catch { /* ignore */ }
+  }
+  const silentOpenBrowser = async () => {
+    try {
+      await callRpc('openBrowser', { purpose: 'reopen' })
+      await refreshProfile()
+    } catch { /* 静默失败，留给手动打开 */ }
   }
   React.useEffect(() => {
     if (!profileRes) return
     if (!profileRes.managedChromeRunning && profileRes.hasSavedProfile) {
-      // 浏览器没连但有历史 profile：自动重开（每个会话只做一次）。
+      // 浏览器没连但有历史 profile：自动重开（每个会话只做一次，不污染全局 loading/notice）。
       if (!checkedAutoRef.current.has('__open__')) {
         rememberChecked('__open__')
-        void handleOpenBrowser()
+        void silentOpenBrowser()
       }
       return
     }
@@ -439,22 +483,32 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
     if (!kw) return
     if (override?.keyword !== undefined) setKeyword(override.keyword)
     if (override?.city !== undefined) setCity(override.city)
+    const parsedScrolls = maxScrolls.trim() ? Number(maxScrolls.trim()) : undefined
     const res = await callRpc('search', {
       keyword: kw,
-      city: c || undefined,
+      city: c,
       platforms: plats,
       ...(salary.trim() ? { salary: salary.trim() } : {}),
       ...(workYear.trim() ? { workYear: workYear.trim() } : {}),
+      ...(education.trim() ? { education: education.trim() } : {}),
+      ...(industry.trim() ? { industry: industry.trim() } : {}),
+      ...(area.trim() ? { area: area.trim() } : {}),
+      ...(parsedScrolls !== undefined && Number.isInteger(parsedScrolls) && parsedScrolls >= 0 && parsedScrolls <= 40
+        ? { maxScrolls: parsedScrolls }
+        : {}),
     })
+    assertRpcOk(res, '搜索职位失败')
     setSearchRes((prev: any) => {
       if (override?.platforms && prev?.jobs) {
         const replaced = new Set(override.platforms)
         const keptJobs = (prev.jobs ?? []).filter((j: any) => !replaced.has(j.source))
         const keptSources = (prev.sources ?? []).filter((s: any) => !replaced.has(s.source))
+        const mergedSources = [...keptSources, ...(res.sources ?? [])]
         return {
           ...res,
           jobs: [...(res.jobs ?? []), ...keptJobs],
-          sources: [...keptSources, ...(res.sources ?? [])],
+          sources: mergedSources,
+          coverageSummary: computeCoverageSummary(mergedSources),
         }
       }
       return res
@@ -483,7 +537,8 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
       title: job.title,
       company: job.company,
     })
-    setNotice(res?.application?.status === 'already_tracked' ? '该职位已在投递列表中' : `已加入待投：${job.title}`)
+    assertRpcOk(res, '加入待投失败')
+    setNotice(res?.status === 'already_tracked' ? '该职位已在投递列表中' : `已加入待投：${job.title}`)
   })
 
   const handleSaveWatch = () => runAction(async () => {
@@ -560,6 +615,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
   }
 
   const handleLoadApps = (platform: 'all' | Platform = appPlatform) => runAction(async () => {
+    const seq = ++appsReqSeqRef.current
     setAppPlatform(platform)
     setAppsRes(null)
 
@@ -568,6 +624,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
       let offset = 0
       while (true) {
         const res = await callRpc('applications', { platform: p, limit: 100, offset })
+        assertRpcOk(res, `${platformShort(p)} 读取投递记录失败`)
         for (const row of res?.applications ?? []) rows.push({ ...row, platform: p })
         const next = res?.nextOffset
         if (typeof next !== 'number' || next <= offset) break
@@ -578,11 +635,13 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
 
     if (platform !== 'all') {
       const rows = await loadPlatform(platform)
+      if (seq !== appsReqSeqRef.current) return
       setAppsRes({ applications: rows, total: rows.length, platform })
       return
     }
 
     const results = await Promise.allSettled(PLATFORMS.map((p) => loadPlatform(p.id)))
+    if (seq !== appsReqSeqRef.current) return
     const failed = results.filter((r) => r.status === 'rejected').length
     const applications = results
       .flatMap((r) => (r.status === 'fulfilled' ? r.value : []))
@@ -597,12 +656,14 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
 
   const handleLoginPlatform = (platform: Platform) => runAction(async () => {
     const res = await callRpc('login', { platform, waitSeconds: 60 })
+    assertRpcOk(res, `${platformShort(platform)} 登录监听失败`)
     setNotice(`${platformShort(platform)}：${res?.detail || res?.status || '已完成'}`)
     await refreshProfile()
   })
 
   const handleOpenBrowser = (platform?: Platform, url?: string) => runAction(async () => {
     const res = await callRpc('openBrowser', { ...(platform ? { platform } : {}), ...(url ? { url } : {}) })
+    assertRpcOk(res, '打开浏览器失败')
     setNotice(res?.detail || res?.status || '已打开浏览器')
     await refreshProfile()
   })
@@ -634,8 +695,10 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
     setNotice('已删除这条职位记录')
   })
 
-  // 列表只返回 hasJd，点击某条职位时再按需读取已缓存的 JD 正文。
+  // 列表只返回 hasJd，点击某条职位时再按需读取已缓存的 JD 正文（去重防并发重复请求）。
   const readCachedJd = (url: string) => {
+    if (cacheJdInFlightRef.current.has(url)) return
+    cacheJdInFlightRef.current.add(url)
     void (async () => {
       try {
         const res = await callRpc('cacheGet', { url })
@@ -643,6 +706,8 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
         setCacheJdByUrl((prev) => ({ ...prev, [url]: jd }))
       } catch {
         setCacheJdByUrl((prev) => ({ ...prev, [url]: null }))
+      } finally {
+        cacheJdInFlightRef.current.delete(url)
       }
     })()
   }
@@ -650,6 +715,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
   // 缓存里没有 JD 时，去原站读取一次；读完写回缓存并刷新列表。
   const fetchCachedJd = (job: any) => runAction(async () => {
     const res = await callRpc('detail', { url: job.url })
+    assertRpcOk(res, '读取 JD 失败')
     const jd = typeof res?.detail?.jobDescription === 'string' && res.detail.jobDescription.trim()
       ? res.detail.jobDescription
       : null
@@ -669,7 +735,6 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
 
   const selectCachedJob = (job: any) => {
     setSelectedCacheUrl(job.url)
-    if (job.hasJd && cacheJdByUrl[job.url] === undefined) readCachedJd(job.url)
   }
 
   const toggleCacheSelect = (url: string) => {
@@ -698,7 +763,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
   const openResumeMenu = (e: React.MouseEvent<HTMLButtonElement>, id: string) => {
     e.stopPropagation()
     const rect = e.currentTarget.getBoundingClientRect()
-    const menuWidth = 156
+    const menuWidth = 172
     const menuHeight = 44
     const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8))
     const top = rect.bottom + 6 + menuHeight > window.innerHeight
@@ -758,7 +823,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
       try {
         const res = await callRpc('resumeGet', { id: r.id })
         if (typeof res?.html === 'string') {
-          openSession(`我想在会话里优化这份简历：\n- 简历名称：${r.name}\n- 类型：${r.type ?? '通用'}\n- 适用场景：${r.scenario}\n\n当前简历 HTML：\n${res.html}\n\n请按 ATS 友好 + 人工可读的标准重做：单栏、无表格/分栏/图标、标准板块标题、联系方式纯文本；正文扩到 900–1600 个中文字符，每段经历 3–5 条「动作 + 技术/方法 + 量化结果」的 bullet，至少 5 条含数字。保留真实经历，不要编造；缺什么先问我。改完把完整 HTML 用 jobs_resume_save 存回列表，type 沿用「${r.type ?? '通用'}」。`)
+          openSession(`我想在会话里优化这份简历：\n- 简历 ID：${r.id}\n- 简历名称：${r.name}\n- 类型：${r.type ?? '通用'}\n- 适用场景：${r.scenario}\n\n当前简历 HTML：\n${res.html}\n\n请按 ATS 友好 + 人工可读的标准重做：单栏、无表格/分栏/图标、标准板块标题、联系方式纯文本；正文扩到 900–1600 个中文字符，每段经历 3–5 条「动作 + 技术/方法 + 量化结果」的 bullet，至少 5 条含数字。保留真实经历，不要编造；缺什么先问我。改完把完整 HTML 用 jobs_resume_save 存回原简历（务必传 id="${r.id}"，type 沿用「${r.type ?? '通用'}」）。`)
         } else {
           setError('读取简历失败')
         }
@@ -832,13 +897,20 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
   })
 
   const openResumePreview = (r: any) => {
+    const seq = ++previewReqSeqRef.current
     setResumePreview({ name: r.name, html: '' })
     void (async () => {
       try {
         const res = await callRpc('resumeGet', { id: r.id })
+        if (seq !== previewReqSeqRef.current) return
         if (typeof res?.html === 'string') setResumePreview({ name: r.name, html: res.html })
-        else setError('读取简历失败')
+        else {
+          setResumePreview(null)
+          setError('读取简历失败')
+        }
       } catch (err: any) {
+        if (seq !== previewReqSeqRef.current) return
+        setResumePreview(null)
         setError(String(err?.message ?? err))
       }
     })()
@@ -851,7 +923,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
       return
     }
     const guessed = file.name.replace(/\.(html?|txt)$/i, '') || '导入的简历'
-    const res = await callRpc('resumeSave', { name: guessed, type: '通用', scenario: '导入', html })
+    const res = await callRpc('resumeSave', { name: guessed, scenario: '导入', html })
     setNotice(`已导入：${guessed}`)
     const list = await callRpc('resumeList', {})
     setResumesRes(list)
@@ -859,34 +931,41 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
   })
 
   const exportResumePdf = (html: string) => {
+    const safeHtml = sanitizeResumeHtml(html)
+    if (!safeHtml.trim()) return
     const frame = document.createElement('iframe')
     frame.setAttribute('aria-hidden', 'true')
+    frame.setAttribute('sandbox', 'allow-same-origin allow-modals')
     Object.assign(frame.style, { position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0' })
     document.body.appendChild(frame)
     const doc = frame.contentDocument
     if (!doc) { frame.remove(); return }
     let printed = false
+    const cleanup = () => { try { frame.remove() } catch { /* ignore */ } }
     const printFrame = () => {
       if (printed) return
       printed = true
       try {
+        frame.contentWindow?.addEventListener('afterprint', cleanup, { once: true })
         frame.contentWindow?.focus()
         frame.contentWindow?.print()
       } catch { /* 打印被浏览器拦截时，让用户在预览里自行导出 */ }
-      setTimeout(() => frame.remove(), 60_000)
+      setTimeout(cleanup, 120_000)
     }
     frame.onload = () => setTimeout(printFrame, 200)
     doc.open()
-    doc.write(html)
+    doc.write(safeHtml)
     doc.close()
     setTimeout(printFrame, 900) // 兜底：个别环境不触发 iframe onload
   }
 
   const openResumeInTab = (html: string) => {
+    const safeHtml = sanitizeResumeHtml(html)
+    if (!safeHtml.trim()) return
     try {
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+      const blob = new Blob([safeHtml], { type: 'text/html;charset=utf-8' })
       const url = URL.createObjectURL(blob)
-      window.open(url, '_blank')
+      window.open(url, '_blank', 'noopener,noreferrer')
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
     } catch {
       setError('无法打开新标签页，可在预览中导出 PDF')
@@ -1097,8 +1176,49 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
 
             {showFilters && (
               <div className="dj-search-row">
-                <input className="dj-input-standalone" value={salary} onChange={(e) => setSalary(e.target.value)} placeholder="薪资 如 30-50K" />
-                <input className="dj-input-standalone" value={workYear} onChange={(e) => setWorkYear(e.target.value)} placeholder="经验 如 5-10年" />
+                <input
+                  className="dj-input-standalone"
+                  value={salary}
+                  onChange={(e) => setSalary(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="薪资 如 20-50K"
+                />
+                <input
+                  className="dj-input-standalone"
+                  value={workYear}
+                  onChange={(e) => setWorkYear(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="经验 如 3-5年"
+                />
+                <input
+                  className="dj-input-standalone"
+                  value={education}
+                  onChange={(e) => setEducation(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="学历 如 本科"
+                />
+                <input
+                  className="dj-input-standalone"
+                  value={industry}
+                  onChange={(e) => setIndustry(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="行业 如 互联网/AI"
+                />
+                <input
+                  className="dj-input-standalone"
+                  value={area}
+                  onChange={(e) => setArea(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="区县 如 海淀,朝阳"
+                />
+                <input
+                  className="dj-input-standalone"
+                  style={{ maxWidth: 110 }}
+                  value={maxScrolls}
+                  onChange={(e) => setMaxScrolls(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && keyword.trim() && !loading) void executeSearch() }}
+                  placeholder="BOSS滚动(3)"
+                />
               </div>
             )}
           </div>
@@ -1322,7 +1442,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
                       return (
                         <div className="dj-empty" style={{ paddingTop: 48 }}>
                           <div className="dj-empty-title">读取失败</div>
-                          <div className="dj-empty-sub">{typeof activeDetail.error === 'string' ? activeDetail.error : '请稍后重试。'}</div>
+                          <div className="dj-empty-sub">{typeof activeDetail.error === 'string' ? activeDetail.error : typeof activeDetail.message === 'string' ? activeDetail.message : '请稍后重试。'}</div>
                           <button className="dj-btn" onClick={() => void handleReadDetail(selectedJob.jobDetail)}>重试</button>
                         </div>
                       )
@@ -1854,14 +1974,14 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
             <div className="dj-modal-head">
               <span>{resumePreview.name}</span>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button className="dj-btn is-sm is-primary" onClick={() => exportResumePdf(resumePreview.html)}>导出 PDF</button>
-                <button className="dj-btn is-sm" onClick={() => openResumeInTab(resumePreview.html)}>新标签打开</button>
+                <button className="dj-btn is-sm is-primary" disabled={!resumePreview.html} onClick={() => exportResumePdf(resumePreview.html)}>导出 PDF</button>
+                <button className="dj-btn is-sm" disabled={!resumePreview.html} onClick={() => openResumeInTab(resumePreview.html)}>新标签打开</button>
                 <button className="dj-btn is-sm is-ghost" onClick={() => setResumePreview(null)}>✕</button>
               </div>
             </div>
             <div className="dj-modal-body is-fill">
               {resumePreview.html
-                ? <iframe className="dj-resume-frame" title={resumePreview.name} srcDoc={resumePreview.html} sandbox="allow-same-origin" />
+                ? <iframe className="dj-resume-frame" title={resumePreview.name} srcDoc={sanitizeResumeHtml(resumePreview.html)} sandbox="" />
                 : <div className="dj-empty" style={{ padding: 60 }}><div className="dj-empty-sub">加载中…</div></div>}
             </div>
           </div>
@@ -1884,7 +2004,7 @@ export function JobsApp({ callRpc, openSession }: { callRpc: RpcCaller; openSess
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button className="dj-btn is-sm is-primary" disabled={loading} onClick={() => void handleOpenBrowser()}>打开 / 重开</button>
-                  <button className="dj-btn is-sm" disabled={loading} onClick={() => runAction(async () => { await callRpc('closeBrowser', {}); setNotice('已关闭浏览器'); await refreshProfile() })}>关闭</button>
+                  <button className="dj-btn is-sm" disabled={loading} onClick={() => runAction(async () => { const r = await callRpc('closeBrowser', {}); assertRpcOk(r, '关闭浏览器失败'); if (r?.status === 'failed') throw new Error(r.detail || '关闭浏览器失败'); setNotice(r?.detail || '已关闭浏览器'); await refreshProfile() })}>关闭</button>
                 </div>
               </div>
 

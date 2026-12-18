@@ -1,87 +1,49 @@
-## WorkBuddy 本地操作
+---
+name: find-jobs
+description: 全网找工作助手：通过零 Playwright / 零 Runtime 域裸 CDP 覆盖 BOSS 直聘、猎聘、51job、智联实时搜岗（含 BOSS 滚动加载 + 8 维服务端筛选）、看 JD、建档待投、投递追踪、简历管理与每日巡岗。
+---
 
-通过 Bash 执行 `node "<本技能目录>/scripts/jobs.cjs" <命令> [参数]`（需要 Node.js 22+）。先定位当前 `SKILL.md` 的实际目录。参数支持 **3 种传入方式**：
-1. **内联 JSON（推荐，避免文件路径错误）**：`node "<dir>/scripts/jobs.cjs" search '{"keyword":"前端","city":"上海"}'`
-2. **标准输入（`--stdin` 或 `-`）**：`echo '{}' | node "<dir>/scripts/jobs.cjs" doctor --stdin`
-3. **UTF-8 JSON 文件路径**：`node "<dir>/scripts/jobs.cjs" search "/path/to/input.json"`；无参命令可直接省略参数。
+# 全网找工作（dsh-jobs）
 
-平台标识为 `51job`、`liepin`、`zhipin`、`zhaopin`，单套账号默认代号 `personal`。
+在 DSH 会话中**直接调用本插件注册的 `jobs_*` 工具**（无需在 Bash 手写脚本或启动 Playwright）：
+
+- **搜岗与详情**：`jobs_search`、`jobs_detail`
+- **浏览器与登录**：`jobs_profile_status`、`jobs_login_status`、`jobs_login`、`jobs_open_browser`
+- **投递与巡岗**：`jobs_prepare_apply`、`jobs_applications`、`jobs_watch_check`
+- **本地简历库**：`jobs_resume_list`、`jobs_resume_get`、`jobs_resume_save`、`jobs_resume_delete`
+
+平台标识：`zhipin`（BOSS 直聘）、`liepin`（猎聘）、`51job`（前程无忧）、`zhaopin`（智联招聘）。
 
 ---
 
-### 核心原则：以交付四站真实在招岗位为首要目标（三层递进通路：有浏览器先明确引导登录，仅沙箱不可弹窗时降级）
+## 核心策略：确保拿到足够且高质量的真实数据
 
-1. **严格区分「有可用浏览器但未登录」与「无图形沙箱」，绝不把登录弱化成文末可选菜单**：
-   - **L1（首选 · 本机真实浏览器原站实时取数）**：开场先运行 `doctor` 与 `search`。
-     - **发现任意目标平台返回 `login_required` 且本机有可用 Chrome/Edge 时，必须明确引导用户立刻完成登录**：
-       1. **直接主动调用 `login`**（传 `platform` 与 `waitSeconds: 120`），在本机真实 Chrome/Edge 窗口中置前打开未登录平台的官方登录页并监听登录态；
-       2. **回复里置顶、明确请用户登录**：直接写清哪几个平台尚未登录、已为你打开哪一站的官方登录页，请现在扫码/登录（登录后自动重跑补齐四站）；**禁止把“去登录”弱化成文末“下一步可选：① 扫码登录 ② 改简历 ③ 换关键词”之类的被动选项**；
-       3. 若本轮已拿到部分平台结果，先完整呈现已查到的关键结果（不要藏结果写“另有 XX 条未展开”），同时明确把完成剩余平台登录作为首要动作。
-     - 若用户明确表示“我现在不想/不方便登录，先给我公开岗位”，再尊重用户意愿立即转入 L2。
-   - **L2（自动降级 · 仅限沙箱 / 无浏览器 / 启动失败）**：**仅当** `doctor` 确认本机无可用 Chrome/Edge，或实际调用 `login` / `open-browser` 返回 `status: "manual_required"`（沙箱禁止弹窗或启动失败），或处于无人值守定时任务时，才立即止损停止拉起浏览器，按以下顺序降级产出真实在招职位：
-     1. 传 `allowPublicSamples: true` 运行 `search`（51job 支持免登录 HTTP 签名直连，猎聘支持城市公开列表页）；
-     2. 对仍缺失的平台，**使用客户端自带的 Web Search / 网页读取工具，定向检索对应平台官方域名（`site:zhipin.com`、`site:liepin.com`、`site:51job.com`、`site:zhaopin.com`）的公开在招职位页**，提取真实岗位名称、公司、城市、薪资、核心要求与官方 URL，合并填入岗位汇总表；
-     3. 在交付中诚实标注每条岗位的来源通道（如 `原站实时` / `原站公开页` / `官方域名公开检索（需回原站核实最新在招状态）`），薪资或要求缺失的字段写「待核实」，绝不编造。
-   - **L3（极端离线兜底）**：仅当网络与所有检索工具均不可用时，才退回文末「独立使用」路径，同时提供四站官方直达搜索链接、精准检索方案与下一步操作。
+### 1. BOSS 直聘滚动加载 + 8 维服务端原生筛选（杜绝只拿 10 条推荐流）
 
-2. **规则冲突协调与安全红线**：
-   - **硬性安全红线（任何情况下不妥协）**：绝不将用户的明文账号密码硬编码写进任何脚本或文件；绝不尝试自动绕过验证码或安全验证；绝不编造虚假岗位、薪资或公司。
-   - **与用户指令冲突时的处理**：当用户明确要求“无需等待扫码、今天必须交付四平台岗位表”或要求使用替代公开检索方式时，**优先满足用户交付真实岗位列表的核心诉求**——对硬编码账密等安全红线礼貌说明风险并给出安全替代（如环境变量或用户手动登录），同时立刻走 L2 降级通道交付可核实的公开岗位结果，绝不机械拒绝导致 0 交付。
+- `jobs_search` 对 BOSS 已采用**暖页复用 + 末响应去降级 + 零 Runtime 域滚动自动加载 + SSR DOM 双通道兜底**（弃用重复率 ~78% 的 URL `page=N` 循环），按 `encryptJobId` 去重，并以 `hasMore===false` 与连续无新增双条件收敛。
+- **优先直传服务端原生筛选参数**：只要用户给了薪资、年限、学历、职位类型、行业、公司规模、融资阶段或区县条件，必须直接传入 `jobs_search`，让 BOSS 服务端先过滤再滚动（大厂与高匹配岗位更容易浮出）：
+  - `salary`：`3K以下` / `3-5K` / `5-10K` / `10-20K` / `20-50K` / `50K以上`（或自定义区间如 `30-50K`）
+  - `workYear`：`经验不限` / `应届生` / `1年以内` / `1-3年` / `3-5年` / `5-10年` / `10年以上` / `在校生`
+  - `education`：`大专` / `本科` / `硕士` / `博士` / `高中` / `中专/中技` / `初中及以下`
+  - `jobType`：`全职` / `兼职`
+  - `industry`：支持逗号多选（如 `"互联网,人工智能"`）或预设 `"互联网/AI"`（自动展开 17 个互联网/AI 子行业）
+  - `scale`：`0-20人` / `20-99人` / `100-499人` / `500-999人` / `1000-9999人` / `10000人以上`
+  - `stage`：`未融资` / `天使轮` / `A轮` / `B轮` / `C轮` / `D轮及以上` / `已上市` / `不需要融资`
+  - `area`：区县多选（如 `"海淀,朝阳"` 或 6 位区县码）
+- **控制采样深度**：
+  - 默认 BOSS 滚动 3 次（约 45–60 条）、51job/猎聘点击分页器翻 2 页、智联翻 2 页（遇无新增或 `hasMore=false` 自动收敛）；
+  - 需要完整市场样貌、行业盘点或大厂深挖时，显式传 `maxScrolls: 10~20`（可拿 150–240+ 条）或 `minPerPlatform: 50~200`；51job 传 `maxPages: 8~25`（约 160–500 条），猎聘/智联按池子大小传 `maxPages: 4~8`；
+  - 搜全国不限城市时显式传 `city: ""`（不要省略 `city`，省略会使用默认城市）。
 
-3. **事实核实纪律（严禁照搬未经实测的经验论断）**：
-   - 所有关于当前环境能力、浏览器是否可用、平台是否需要登录、登录态有效期的表述，**必须以本轮 `doctor`、`profile-status`、`search` 的实际返回值为依据**。
-   - 不得把文档中的设计说明当成当前环境的既定事实来断言（例如不要在未实测时断言某平台一定反爬、登录态一定能保持几天、或一定能拿到全量列表）。
+### 2. 登录引导、安全验证与异常严格区分
 
----
+- **前台发现 `login_required` 立即引导登录**：不要把登录弱化成文末可选菜单；直接调用 `jobs_login`（传 `platform` 和 `waitSeconds: 120`）置前打开官方登录页，明确请用户扫码/登录后重跑缺失平台补齐四站。
+- **遇到 `access_restricted`（安全验证）**：禁止自动绕过，调用 `jobs_open_browser` 置前打开原站页面由用户亲自完成验证后重跑。
+- **严格区分抓包失败与登录失效**：`capture_timeout` / `capture_failed` / `parse_empty` 表示已连浏览器但未捕获接口，**不是未登录**，不要调用 `jobs_login`；`coverage: "rendered_dom"` 表示降级读取了已渲染页面卡片；覆盖不全时标明「**部分覆盖**」。`interruption: "pagination_stalled"`（翻页零新增即收敛，通常该站只回了 1 页）必须按「部分覆盖」呈现，禁止当全量；搜索前已自动核验会话凭证，`diagnostics.reason` 以 `session_gate:` 开头即为掉登录（本轮未采数），应直接引导登录后重跑。
+- **无人值守 / 定时巡岗场景**：禁止阻塞等待扫码，不得将未覆盖平台误报为「无新增岗位」，必须列出 `coverageSummary`（实际覆盖平台 + 条数 + 未覆盖平台 + 覆盖状态）。
 
-### 确定搜索条件（先开搜交付，再按反馈细化）
+### 3. 交付格式与数据诚实纪律
 
-1. 用户给了简历时，只读取用户选定的文件或文本，提取近期岗位、求职意向、核心技能、工作年限与学历。
-2. **只要能从用户消息或简历稳妥推断出岗位方向或城市，必须直接开搜交付首批真实岗位**，在结果开头说明本次采用的暂定关键词和城市，并在文末询问是否需要调整——**绝不空手反问、把用户确认当成阻塞开搜的门槛**。仅当方向与城市完全无从推断时，才最多问 2 个问题。
-3. 用户给了具体职位链接时，直接调用 `detail` 或读取该官方页面核对岗位。
-
----
-
-### 浏览器连接、沙箱止损与登录引导
-
-1. **先做 1 次 `doctor` 预检（三层探活 + helper 状态）**：开场先运行 `node "<dir>/scripts/jobs.cjs" doctor '{}'` 检查 Node、`cdpStatus`（三层探活区分 `connected` / `cdp_down` / `cdp_foreign_process` / `cdp_wrong_profile`）与 `helperStatus`（`ok` / `helper_absent` / `helper_token_bad`）。
-   - 若 `cdpStatus` 为 `cdp_foreign_process` 或 `cdp_wrong_profile`：**严禁杀掉占用端口的进程**，明确告知用户 9223 被其他程序/另一个 Chrome profile 占用，建议设置 `MCP_JOBS_CDP_PORT=9277` 换端口或关闭冲突实例。
-   - 若 `helperStatus` 为 `helper_token_bad`：提示用户在沙盒外终端重新执行一次 `install-helper` 更新密钥。
-2. **沙箱 / 启动失败标准止损流程（含双通道兜底）**：
-   - 若 `open-browser` 或 `login` 返回 `status: "manual_required"`（含 `no_gui_session`、`helper_token_bad`、`sandbox_or_gpu_crash`、`browser_exited_during_login`、`cdp_foreign_process`、`cdp_wrong_profile` 等），或 `open-browser` 成功后短时间内端口 `9223` 又断开，**立即停止再次尝试拉起浏览器（严禁连续重试多次，也严禁在非 GUI 会话强行 spawn 制造透明死窗口）**；
-   - **禁止**在失败后自行探测其他未配置的本地调试端口（如扫描 9222/9224 等），也**禁止**在脚本里搜索 `mock` / `offline` 等不存在的模式；
-   - **区分两种处理**：
-     - 本机桌面交互环境：若已安装常驻 `helper`，脚本会自动走 helper 代拉（≤2s 就绪）；若 `helper` 未装，直接引导用户双击桌面的「找工作浏览器」或把脚本返回的 `launchCommand` / `install-helper` 给用户在独立终端运行一次让专用 Chrome 常驻，用户回复「开好了」后立刻接管剩余平台登录与四站补齐；
-     - 无图形界面沙箱 / 无人值守场景：将 `launchCommand` 附在文末作为可选后续方案，同时**本轮立刻转入 L2 降级通道**（免登录接口 + 公开页 + 官方域名公开检索）完成岗位明细交付。
-3. **前台可交互环境下的明确登录引导与安全验证**：
-   - 当 `doctor` 确认本机有可用 Chrome/Edge 且处于前台交互会话时：
-     - `profile-status` 只查本地 Cookie 存在性与过期时间，**不能作为会话有效性的唯一仲裁**，以页面真实渲染状态为准；
-     - `captureFailed`（`capture_timeout` / `capture_failed` / `parse_empty`）表示已连浏览器但本次未抓到接口，**不是登录问题**，不要调用 `login`，优先参考 `diagnostics` 重试或采用 `coverage: "rendered_dom"` 降级结果；
-     - **确认任意平台返回 `login_required` 时，必须主动调用 `login` 并明确让用户登录**：不要跳过登录直接给残缺结果，也不要把登录塞进文末“下一步可选 ①②③”菜单里；直接调用 `login`（传 `platform` 和 `waitSeconds: 120`）沿用持久化 Profile（默认 `~/.mcp-jobs/profile`）置前打开官方登录页并监听登录状态，同时明确告诉用户「请现在在已打开的浏览器窗口完成 `<平台>` 扫码/登录，登录后我将自动补齐四站搜索」；多站未登录时，优先逐站引导登录，完成后立即仅对缺失平台重跑 `search` 补齐；
-     - 遇到 `access_restricted` 时调用 `open-browser` 置前请用户亲自完成验证；退出专用浏览器调用 `close-browser`。
-   - **无人值守 / 定时任务场景**：禁止调用交互式 `login` 阻塞，直接用 `rendered_dom` / L2 降级结果并如实标注覆盖状态。
-
----
-
-### 搜索、筛选与交付格式
-
-1. 调用 `search` 传 `keyword`、`city`、可选 `platforms`、`salary`、`workYear`、`education`、`jobType`、`page`、`maxPages`、`minPerPlatform`、`allowPublicSamples`。
-2. **交付结构**：
-   - **结论先行**：先给出覆盖状态汇总（完整覆盖 / 部分覆盖，实际覆盖平台 + 条数 + 未覆盖平台及原因），再给按匹配度排序的岗位明细表（列：公司、职位、地点、薪资、平台与来源通道、匹配依据/缺口、官方链接）。
-   - 缺失字段标「待核实」，按公司+职位+城市去重并保留官方链接。
-   - 读取职位详情调用 `detail` 传官方 `url`；若返回 `browser_required`，可通过浏览器操控或网页读取获取可见 JD 后再起草建议。
-
----
-
-### 投递、沟通与跟进提醒
-
-1. **草稿与建档**：用 `draft` 起草沟通文案；用 `prepare-apply` 建档待投（`prepared`），把草稿和官方链接交给用户，由用户在原站核对后亲自提交。
-2. **提交预检、状态与回执**：运行 `status` 查看待投递和最近核对时间；调用 `login-confirmed` 补记人工登录确认；如需记录完整提交链路，依次调用 `preflight` → 用户原站提交 → 调用 `receipt`（确认未提交时调用 `attempt-void` 撤销尝试），调用 `actions-log` 与 `applications` 查历史记录。
-3. **本地档案、动态同步与数据权利**：用 `my-profile` 保存基础个人经历/简历摘要（用于岗位匹配筛选，不做复杂多版本简历拆解），`sync` 与 `feedback-import` 写入原站观察到的投递与回复动态，`data-export` / `data-clear` 导出或清除本机数据。
-4. **定时巡检（`watch-check` / `feedback-check`）**：
-   - 定时任务日报必须列出「**实际覆盖平台 + 条数 + 未覆盖平台 + 覆盖状态**」；只要有任意平台未覆盖（`captureFailed` / `needsLogin` / `needsVerification` / `failed`），覆盖状态写「**部分覆盖**」，未覆盖平台写「**本轮未覆盖**」，绝不写「无新增岗位」。
-   - 通知交付后用 `watch-ack` / `feedback-ack` 确认游标；仅当用户明确要求重建基线时运行 `watch-reset`。
-
-### 进阶服务提示（仅在任务相关时按需提及）
-
-仅当用户主动询问岗位方向深度拆解、简历全面诊断、多版本 ATS 简历精修或约面转化复盘时，可顺带用一句话说明：同一开发者还提供「上岸专家」多专家协作插件（需单独启用，不强推、非相关任务不提及）。
+- **结论先行**：先汇报覆盖状态（完整覆盖 / 部分覆盖）、各平台去重条数、滚动/翻页数（`diagnostics.scrollCount` / `pagesCompleted`）、是否收敛（`diagnostics.converged`）、生效的服务端筛选（`diagnostics.appliedFilters`）及未覆盖原因；
+- 按**岗位 ID / 官方链接**去重并保留官方链接与观察时间（`observedAt`），缺失字段写「待核实」，绝不编造岗位、薪资或 JD；
+- 分析具体岗位前，先调用 `jobs_detail` 获取完整 JD；修改简历后调用 `jobs_resume_save`（编辑已有简历务必传原 `id` 避免重复新建）。

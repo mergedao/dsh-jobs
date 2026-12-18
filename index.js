@@ -69,9 +69,10 @@ export function apply(ctx, config = {}) {
         const raw = String(invocation?.rawInput ?? '').trim()
         if (raw === 'login-status') {
           const st = await remote.loginStatus({})
+          if (st?.ok === false) return { kind: 'error', text: `检查登录状态失败：${st.error || st.message || '未知错误'}` }
           const lines = [
             `登录状态检查（基线: ${st.baselineAt ?? '无'}` + (st.baselineFresh ? '，本次已建立基线' : '') + '）',
-            `浏览器: ${st.browser.connected ? '已连接' : '未连接'}${st.browser.cdpUrl ? ` (${st.browser.cdpUrl})` : ''}`,
+            `浏览器: ${st.browser?.connected ? '已连接' : '未连接'}${st.browser?.cdpUrl ? ` (${st.browser.cdpUrl})` : ''}`,
             ...(Array.isArray(st.platforms) ? st.platforms.map((p) => {
               const cred = p.credentialCookies?.length ? ` · 凭证: ${p.credentialCookies.map((c) => c.name).join('、')}` : ''
               const delta = p.delta ? ` · 新增${p.delta.added.length} 变化${p.delta.changed.length} 消失${p.delta.removed.length}` : ''
@@ -83,6 +84,7 @@ export function apply(ctx, config = {}) {
         }
         if (!raw || raw === 'status') {
           const st = await remote.profileStatus({})
+          if (st?.ok === false) return { kind: 'error', text: `查询浏览器状态失败：${st.error || st.message || '未知错误'}` }
           const lines = [
             `CDP 连接: ${st.managedChromeRunning ? '已连接' : '未连接'}${st.cdpUrl ? ` (${st.cdpUrl})` : ''}`,
             `持久化 Profile: ${st.profileDir ?? '未知'}`,
@@ -97,6 +99,7 @@ export function apply(ctx, config = {}) {
           return { kind: 'success', text: JSON.stringify(doc, null, 2) }
         }
         const res = await remote.search({ keyword: raw })
+        if (res?.ok === false) return { kind: 'error', text: `搜索「${raw}」失败：${res.error || res.message || '未知错误'}` }
         const summary = res.coverageSummary
         const lines = [
           `关键词「${raw}」搜索完成：共 ${res.jobs?.length ?? 0} 条`,

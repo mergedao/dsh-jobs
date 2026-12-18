@@ -1,6 +1,8 @@
 /**
- * Sync the self-contained jobs engine bundle & SKILL.md from mcp-jobs-git
- * into dsh-jobs so the plugin ships with zero runtime npm dependencies.
+ * Sync the self-contained jobs engine bundle from mcp-jobs-git into dsh-jobs
+ * so the plugin ships with zero runtime npm dependencies.
+ * Note: skills/find-jobs/SKILL.md is maintained specifically for DSH native
+ * `jobs_*` tools and is not overwritten unless `--sync-skill` is passed.
  */
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -24,7 +26,7 @@ if (existsSync(engineSrc)) {
   throw new Error(`[build-engine] missing engine bundle at ${engineSrc}`)
 }
 
-if (existsSync(skillSrc)) {
+if (process.argv.includes('--sync-skill') && existsSync(skillSrc)) {
   copyFileSync(skillSrc, skillDest)
   console.log(`[build-engine] copied ${skillSrc} -> ${skillDest}`)
 }

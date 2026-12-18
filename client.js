@@ -221,6 +221,26 @@ ${jdText.length > 4e3 ? `${jdText.slice(0, 4e3)}\u2026` : jdText}`);
   lines.push("\u8BF7\u5E2E\u6211\u5206\u6790\uFF1A\u8FD9\u4E2A\u804C\u4F4D\u7684\u5339\u914D\u5EA6\u3001\u503C\u5F97\u6CE8\u610F\u7684\u70B9\uFF0C\u4EE5\u53CA\u9762\u8BD5\u8981\u51C6\u5907\u4EC0\u4E48\u3002");
   return lines.join("\n");
 }
+function sanitizeResumeHtml(html) {
+  return String(html ?? "").replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, "$1=$2#$2");
+}
+function assertRpcOk(res, fallback) {
+  if (res && typeof res === "object" && res.ok === false) {
+    throw new Error(String(res.error || res.message || fallback));
+  }
+}
+function computeCoverageSummary(sources) {
+  const list = Array.isArray(sources) ? sources : [];
+  const coveredPlatforms = list.filter((s) => !s?.partial && (s?.status === "ok" || s?.status === "empty")).map((s) => s.source);
+  const uncoveredPlatforms = list.filter((s) => !coveredPlatforms.includes(s.source)).map((s) => s.source);
+  const countsByPlatform = Object.fromEntries(list.map((s) => [s.source, Number(s?.count) || 0]));
+  return {
+    status: coveredPlatforms.length === list.length && list.length > 0 ? "full" : coveredPlatforms.length > 0 ? "partial" : "none",
+    coveredPlatforms,
+    uncoveredPlatforms,
+    countsByPlatform
+  };
+}
 var PanelBoundary = class extends React2.Component {
   state = { err: null };
   static getDerivedStateFromError(err) {
@@ -258,6 +278,10 @@ function JobsApp({ callRpc, openSession }) {
   const [city, setCity] = React2.useState("\u5317\u4EAC");
   const [salary, setSalary] = React2.useState("");
   const [workYear, setWorkYear] = React2.useState("");
+  const [education, setEducation] = React2.useState("");
+  const [industry, setIndustry] = React2.useState("");
+  const [area, setArea] = React2.useState("");
+  const [maxScrolls, setMaxScrolls] = React2.useState("");
   const [showFilters, setShowFilters] = React2.useState(false);
   const [selectedPlatforms, setSelectedPlatforms] = React2.useState(["zhipin", "liepin", "51job", "zhaopin"]);
   const [loading, setLoading] = React2.useState(false);
@@ -341,12 +365,22 @@ function JobsApp({ callRpc, openSession }) {
     } catch {
     }
   };
+  const appsReqSeqRef = React2.useRef(0);
+  const previewReqSeqRef = React2.useRef(0);
+  const cacheJdInFlightRef = React2.useRef(/* @__PURE__ */ new Set());
   const silentLoginCheck = async (platform) => {
     try {
-      await callRpc("login", { platform, waitSeconds: 10 });
+      await callRpc("login", { platform, waitSeconds: 0, checkOnly: true });
     } catch {
     }
     try {
+      await refreshProfile();
+    } catch {
+    }
+  };
+  const silentOpenBrowser = async () => {
+    try {
+      await callRpc("openBrowser", { purpose: "reopen" });
       await refreshProfile();
     } catch {
     }
@@ -356,7 +390,7 @@ function JobsApp({ callRpc, openSession }) {
     if (!profileRes.managedChromeRunning && profileRes.hasSavedProfile) {
       if (!checkedAutoRef.current.has("__open__")) {
         rememberChecked("__open__");
-        void handleOpenBrowser();
+        void silentOpenBrowser();
       }
       return;
     }
@@ -386,22 +420,30 @@ function JobsApp({ callRpc, openSession }) {
     if (!kw) return;
     if (override?.keyword !== void 0) setKeyword(override.keyword);
     if (override?.city !== void 0) setCity(override.city);
+    const parsedScrolls = maxScrolls.trim() ? Number(maxScrolls.trim()) : void 0;
     const res = await callRpc("search", {
       keyword: kw,
-      city: c || void 0,
+      city: c,
       platforms: plats,
       ...salary.trim() ? { salary: salary.trim() } : {},
-      ...workYear.trim() ? { workYear: workYear.trim() } : {}
+      ...workYear.trim() ? { workYear: workYear.trim() } : {},
+      ...education.trim() ? { education: education.trim() } : {},
+      ...industry.trim() ? { industry: industry.trim() } : {},
+      ...area.trim() ? { area: area.trim() } : {},
+      ...parsedScrolls !== void 0 && Number.isInteger(parsedScrolls) && parsedScrolls >= 0 && parsedScrolls <= 40 ? { maxScrolls: parsedScrolls } : {}
     });
+    assertRpcOk(res, "\u641C\u7D22\u804C\u4F4D\u5931\u8D25");
     setSearchRes((prev) => {
       if (override?.platforms && prev?.jobs) {
         const replaced = new Set(override.platforms);
         const keptJobs = (prev.jobs ?? []).filter((j) => !replaced.has(j.source));
         const keptSources = (prev.sources ?? []).filter((s) => !replaced.has(s.source));
+        const mergedSources = [...keptSources, ...res.sources ?? []];
         return {
           ...res,
           jobs: [...res.jobs ?? [], ...keptJobs],
-          sources: [...keptSources, ...res.sources ?? []]
+          sources: mergedSources,
+          coverageSummary: computeCoverageSummary(mergedSources)
         };
       }
       return res;
@@ -428,7 +470,8 @@ function JobsApp({ callRpc, openSession }) {
       title: job.title,
       company: job.company
     });
-    setNotice(res?.application?.status === "already_tracked" ? "\u8BE5\u804C\u4F4D\u5DF2\u5728\u6295\u9012\u5217\u8868\u4E2D" : `\u5DF2\u52A0\u5165\u5F85\u6295\uFF1A${job.title}`);
+    assertRpcOk(res, "\u52A0\u5165\u5F85\u6295\u5931\u8D25");
+    setNotice(res?.status === "already_tracked" ? "\u8BE5\u804C\u4F4D\u5DF2\u5728\u6295\u9012\u5217\u8868\u4E2D" : `\u5DF2\u52A0\u5165\u5F85\u6295\uFF1A${job.title}`);
   });
   const handleSaveWatch = () => runAction(async () => {
     const kw = keyword.trim();
@@ -496,6 +539,7 @@ function JobsApp({ callRpc, openSession }) {
     if (!keyword.trim()) setNotice("\u5728\u300C\u627E\u5DE5\u4F5C\u300D\u586B\u597D\u5173\u952E\u8BCD\u3001\u57CE\u5E02\u548C\u5E73\u53F0\uFF0C\u518D\u70B9\u300C\u521B\u5EFA\u5DE1\u5C97\u4EFB\u52A1\u300D\u3002");
   };
   const handleLoadApps = (platform = appPlatform) => runAction(async () => {
+    const seq = ++appsReqSeqRef.current;
     setAppPlatform(platform);
     setAppsRes(null);
     const loadPlatform = async (p) => {
@@ -503,6 +547,7 @@ function JobsApp({ callRpc, openSession }) {
       let offset = 0;
       while (true) {
         const res = await callRpc("applications", { platform: p, limit: 100, offset });
+        assertRpcOk(res, `${platformShort(p)} \u8BFB\u53D6\u6295\u9012\u8BB0\u5F55\u5931\u8D25`);
         for (const row of res?.applications ?? []) rows.push({ ...row, platform: p });
         const next = res?.nextOffset;
         if (typeof next !== "number" || next <= offset) break;
@@ -512,10 +557,12 @@ function JobsApp({ callRpc, openSession }) {
     };
     if (platform !== "all") {
       const rows = await loadPlatform(platform);
+      if (seq !== appsReqSeqRef.current) return;
       setAppsRes({ applications: rows, total: rows.length, platform });
       return;
     }
     const results = await Promise.allSettled(PLATFORMS.map((p) => loadPlatform(p.id)));
+    if (seq !== appsReqSeqRef.current) return;
     const failed = results.filter((r) => r.status === "rejected").length;
     const applications = results.flatMap((r) => r.status === "fulfilled" ? r.value : []).sort((a, b) => String(b.observedAt ?? b.submittedAt ?? "").localeCompare(String(a.observedAt ?? a.submittedAt ?? "")));
     if (results.every((r) => r.status === "rejected")) {
@@ -527,11 +574,13 @@ function JobsApp({ callRpc, openSession }) {
   });
   const handleLoginPlatform = (platform) => runAction(async () => {
     const res = await callRpc("login", { platform, waitSeconds: 60 });
+    assertRpcOk(res, `${platformShort(platform)} \u767B\u5F55\u76D1\u542C\u5931\u8D25`);
     setNotice(`${platformShort(platform)}\uFF1A${res?.detail || res?.status || "\u5DF2\u5B8C\u6210"}`);
     await refreshProfile();
   });
   const handleOpenBrowser = (platform, url) => runAction(async () => {
     const res = await callRpc("openBrowser", { ...platform ? { platform } : {}, ...url ? { url } : {} });
+    assertRpcOk(res, "\u6253\u5F00\u6D4F\u89C8\u5668\u5931\u8D25");
     setNotice(res?.detail || res?.status || "\u5DF2\u6253\u5F00\u6D4F\u89C8\u5668");
     await refreshProfile();
   });
@@ -558,6 +607,8 @@ function JobsApp({ callRpc, openSession }) {
     setNotice("\u5DF2\u5220\u9664\u8FD9\u6761\u804C\u4F4D\u8BB0\u5F55");
   });
   const readCachedJd = (url) => {
+    if (cacheJdInFlightRef.current.has(url)) return;
+    cacheJdInFlightRef.current.add(url);
     void (async () => {
       try {
         const res = await callRpc("cacheGet", { url });
@@ -565,11 +616,14 @@ function JobsApp({ callRpc, openSession }) {
         setCacheJdByUrl((prev) => ({ ...prev, [url]: jd }));
       } catch {
         setCacheJdByUrl((prev) => ({ ...prev, [url]: null }));
+      } finally {
+        cacheJdInFlightRef.current.delete(url);
       }
     })();
   };
   const fetchCachedJd = (job) => runAction(async () => {
     const res = await callRpc("detail", { url: job.url });
+    assertRpcOk(res, "\u8BFB\u53D6 JD \u5931\u8D25");
     const jd = typeof res?.detail?.jobDescription === "string" && res.detail.jobDescription.trim() ? res.detail.jobDescription : null;
     if (!jd) {
       const status = String(res?.status ?? "");
@@ -586,7 +640,6 @@ function JobsApp({ callRpc, openSession }) {
   });
   const selectCachedJob = (job) => {
     setSelectedCacheUrl(job.url);
-    if (job.hasJd && cacheJdByUrl[job.url] === void 0) readCachedJd(job.url);
   };
   const toggleCacheSelect = (url) => {
     if (selectedCacheUrls.includes(url)) {
@@ -612,7 +665,7 @@ function JobsApp({ callRpc, openSession }) {
   const openResumeMenu = (e, id) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
-    const menuWidth = 156;
+    const menuWidth = 172;
     const menuHeight = 44;
     const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
     const top = rect.bottom + 6 + menuHeight > window.innerHeight ? Math.max(8, rect.top - menuHeight - 6) : rect.bottom + 6;
@@ -673,6 +726,7 @@ ${blocks}
         const res = await callRpc("resumeGet", { id: r.id });
         if (typeof res?.html === "string") {
           openSession(`\u6211\u60F3\u5728\u4F1A\u8BDD\u91CC\u4F18\u5316\u8FD9\u4EFD\u7B80\u5386\uFF1A
+- \u7B80\u5386 ID\uFF1A${r.id}
 - \u7B80\u5386\u540D\u79F0\uFF1A${r.name}
 - \u7C7B\u578B\uFF1A${r.type ?? "\u901A\u7528"}
 - \u9002\u7528\u573A\u666F\uFF1A${r.scenario}
@@ -680,7 +734,7 @@ ${blocks}
 \u5F53\u524D\u7B80\u5386 HTML\uFF1A
 ${res.html}
 
-\u8BF7\u6309 ATS \u53CB\u597D + \u4EBA\u5DE5\u53EF\u8BFB\u7684\u6807\u51C6\u91CD\u505A\uFF1A\u5355\u680F\u3001\u65E0\u8868\u683C/\u5206\u680F/\u56FE\u6807\u3001\u6807\u51C6\u677F\u5757\u6807\u9898\u3001\u8054\u7CFB\u65B9\u5F0F\u7EAF\u6587\u672C\uFF1B\u6B63\u6587\u6269\u5230 900\u20131600 \u4E2A\u4E2D\u6587\u5B57\u7B26\uFF0C\u6BCF\u6BB5\u7ECF\u5386 3\u20135 \u6761\u300C\u52A8\u4F5C + \u6280\u672F/\u65B9\u6CD5 + \u91CF\u5316\u7ED3\u679C\u300D\u7684 bullet\uFF0C\u81F3\u5C11 5 \u6761\u542B\u6570\u5B57\u3002\u4FDD\u7559\u771F\u5B9E\u7ECF\u5386\uFF0C\u4E0D\u8981\u7F16\u9020\uFF1B\u7F3A\u4EC0\u4E48\u5148\u95EE\u6211\u3002\u6539\u5B8C\u628A\u5B8C\u6574 HTML \u7528 jobs_resume_save \u5B58\u56DE\u5217\u8868\uFF0Ctype \u6CBF\u7528\u300C${r.type ?? "\u901A\u7528"}\u300D\u3002`);
+\u8BF7\u6309 ATS \u53CB\u597D + \u4EBA\u5DE5\u53EF\u8BFB\u7684\u6807\u51C6\u91CD\u505A\uFF1A\u5355\u680F\u3001\u65E0\u8868\u683C/\u5206\u680F/\u56FE\u6807\u3001\u6807\u51C6\u677F\u5757\u6807\u9898\u3001\u8054\u7CFB\u65B9\u5F0F\u7EAF\u6587\u672C\uFF1B\u6B63\u6587\u6269\u5230 900\u20131600 \u4E2A\u4E2D\u6587\u5B57\u7B26\uFF0C\u6BCF\u6BB5\u7ECF\u5386 3\u20135 \u6761\u300C\u52A8\u4F5C + \u6280\u672F/\u65B9\u6CD5 + \u91CF\u5316\u7ED3\u679C\u300D\u7684 bullet\uFF0C\u81F3\u5C11 5 \u6761\u542B\u6570\u5B57\u3002\u4FDD\u7559\u771F\u5B9E\u7ECF\u5386\uFF0C\u4E0D\u8981\u7F16\u9020\uFF1B\u7F3A\u4EC0\u4E48\u5148\u95EE\u6211\u3002\u6539\u5B8C\u628A\u5B8C\u6574 HTML \u7528 jobs_resume_save \u5B58\u56DE\u539F\u7B80\u5386\uFF08\u52A1\u5FC5\u4F20 id="${r.id}"\uFF0Ctype \u6CBF\u7528\u300C${r.type ?? "\u901A\u7528"}\u300D\uFF09\u3002`);
         } else {
           setError("\u8BFB\u53D6\u7B80\u5386\u5931\u8D25");
         }
@@ -746,13 +800,20 @@ ${res.html}
     setEditing({ id: r.id, name: r.name ?? "", type: r.type ?? "\u901A\u7528", scenario: r.scenario ?? "\u901A\u7528", html: res.html });
   });
   const openResumePreview = (r) => {
+    const seq = ++previewReqSeqRef.current;
     setResumePreview({ name: r.name, html: "" });
     void (async () => {
       try {
         const res = await callRpc("resumeGet", { id: r.id });
+        if (seq !== previewReqSeqRef.current) return;
         if (typeof res?.html === "string") setResumePreview({ name: r.name, html: res.html });
-        else setError("\u8BFB\u53D6\u7B80\u5386\u5931\u8D25");
+        else {
+          setResumePreview(null);
+          setError("\u8BFB\u53D6\u7B80\u5386\u5931\u8D25");
+        }
       } catch (err) {
+        if (seq !== previewReqSeqRef.current) return;
+        setResumePreview(null);
         setError(String(err?.message ?? err));
       }
     })();
@@ -764,15 +825,18 @@ ${res.html}
       return;
     }
     const guessed = file.name.replace(/\.(html?|txt)$/i, "") || "\u5BFC\u5165\u7684\u7B80\u5386";
-    const res = await callRpc("resumeSave", { name: guessed, type: "\u901A\u7528", scenario: "\u5BFC\u5165", html });
+    const res = await callRpc("resumeSave", { name: guessed, scenario: "\u5BFC\u5165", html });
     setNotice(`\u5DF2\u5BFC\u5165\uFF1A${guessed}`);
     const list = await callRpc("resumeList", {});
     setResumesRes(list);
     void res;
   });
   const exportResumePdf = (html) => {
+    const safeHtml = sanitizeResumeHtml(html);
+    if (!safeHtml.trim()) return;
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
+    frame.setAttribute("sandbox", "allow-same-origin allow-modals");
     Object.assign(frame.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
     document.body.appendChild(frame);
     const doc = frame.contentDocument;
@@ -781,27 +845,36 @@ ${res.html}
       return;
     }
     let printed = false;
+    const cleanup = () => {
+      try {
+        frame.remove();
+      } catch {
+      }
+    };
     const printFrame = () => {
       if (printed) return;
       printed = true;
       try {
+        frame.contentWindow?.addEventListener("afterprint", cleanup, { once: true });
         frame.contentWindow?.focus();
         frame.contentWindow?.print();
       } catch {
       }
-      setTimeout(() => frame.remove(), 6e4);
+      setTimeout(cleanup, 12e4);
     };
     frame.onload = () => setTimeout(printFrame, 200);
     doc.open();
-    doc.write(html);
+    doc.write(safeHtml);
     doc.close();
     setTimeout(printFrame, 900);
   };
   const openResumeInTab = (html) => {
+    const safeHtml = sanitizeResumeHtml(html);
+    if (!safeHtml.trim()) return;
     try {
-      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const blob = new Blob([safeHtml], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
-      window.open(url, "_blank");
+      window.open(url, "_blank", "noopener,noreferrer");
       setTimeout(() => URL.revokeObjectURL(url), 6e4);
     } catch {
       setError("\u65E0\u6CD5\u6253\u5F00\u65B0\u6807\u7B7E\u9875\uFF0C\u53EF\u5728\u9884\u89C8\u4E2D\u5BFC\u51FA PDF");
@@ -953,7 +1026,74 @@ ${res.html}
     },
     /* @__PURE__ */ React2.createElement(IconClock, null),
     " \u5DE1\u5C97"
-  )), showFilters && /* @__PURE__ */ React2.createElement("div", { className: "dj-search-row" }, /* @__PURE__ */ React2.createElement("input", { className: "dj-input-standalone", value: salary, onChange: (e) => setSalary(e.target.value), placeholder: "\u85AA\u8D44 \u5982 30-50K" }), /* @__PURE__ */ React2.createElement("input", { className: "dj-input-standalone", value: workYear, onChange: (e) => setWorkYear(e.target.value), placeholder: "\u7ECF\u9A8C \u5982 5-10\u5E74" }))), watchSaveOpen && /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-save" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-save-info" }, /* @__PURE__ */ React2.createElement("strong", null, watchEditingId ? "\u7F16\u8F91\u5DE1\u5C97\u4EFB\u52A1" : "\u521B\u5EFA\u5DE1\u5C97\u4EFB\u52A1"), /* @__PURE__ */ React2.createElement("span", null, keyword.trim() || "\u672A\u586B\u5173\u952E\u8BCD", " \xB7 ", city.trim() || "\u4E0D\u9650\u57CE\u5E02", " \xB7 ", selectedPlatforms.map(platformShort).join(" / ") || "\u672A\u9009\u5E73\u53F0"), /* @__PURE__ */ React2.createElement("small", null, "\u5230\u70B9\u81EA\u52A8\u641C\u7D22\uFF0C\u53EA\u6C47\u603B\u65B0\u589E\u804C\u4F4D\u3002\u652F\u6301\u6BCF\u5929\u6216\u6BCF\u5468\u3002")), /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-save-actions" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-field" }, /* @__PURE__ */ React2.createElement("label", null, "\u5468\u671F"), /* @__PURE__ */ React2.createElement("div", { className: "dj-seg is-compact", role: "tablist" }, WATCH_CYCLES.map((f) => /* @__PURE__ */ React2.createElement(
+  )), showFilters && /* @__PURE__ */ React2.createElement("div", { className: "dj-search-row" }, /* @__PURE__ */ React2.createElement(
+    "input",
+    {
+      className: "dj-input-standalone",
+      value: salary,
+      onChange: (e) => setSalary(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" && keyword.trim() && !loading) void executeSearch();
+      },
+      placeholder: "\u85AA\u8D44 \u5982 20-50K"
+    }
+  ), /* @__PURE__ */ React2.createElement(
+    "input",
+    {
+      className: "dj-input-standalone",
+      value: workYear,
+      onChange: (e) => setWorkYear(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" && keyword.trim() && !loading) void executeSearch();
+      },
+      placeholder: "\u7ECF\u9A8C \u5982 3-5\u5E74"
+    }
+  ), /* @__PURE__ */ React2.createElement(
+    "input",
+    {
+      className: "dj-input-standalone",
+      value: education,
+      onChange: (e) => setEducation(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" && keyword.trim() && !loading) void executeSearch();
+      },
+      placeholder: "\u5B66\u5386 \u5982 \u672C\u79D1"
+    }
+  ), /* @__PURE__ */ React2.createElement(
+    "input",
+    {
+      className: "dj-input-standalone",
+      value: industry,
+      onChange: (e) => setIndustry(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" && keyword.trim() && !loading) void executeSearch();
+      },
+      placeholder: "\u884C\u4E1A \u5982 \u4E92\u8054\u7F51/AI"
+    }
+  ), /* @__PURE__ */ React2.createElement(
+    "input",
+    {
+      className: "dj-input-standalone",
+      value: area,
+      onChange: (e) => setArea(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" && keyword.trim() && !loading) void executeSearch();
+      },
+      placeholder: "\u533A\u53BF \u5982 \u6D77\u6DC0,\u671D\u9633"
+    }
+  ), /* @__PURE__ */ React2.createElement(
+    "input",
+    {
+      className: "dj-input-standalone",
+      style: { maxWidth: 110 },
+      value: maxScrolls,
+      onChange: (e) => setMaxScrolls(e.target.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" && keyword.trim() && !loading) void executeSearch();
+      },
+      placeholder: "BOSS\u6EDA\u52A8(3)"
+    }
+  ))), watchSaveOpen && /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-save" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-save-info" }, /* @__PURE__ */ React2.createElement("strong", null, watchEditingId ? "\u7F16\u8F91\u5DE1\u5C97\u4EFB\u52A1" : "\u521B\u5EFA\u5DE1\u5C97\u4EFB\u52A1"), /* @__PURE__ */ React2.createElement("span", null, keyword.trim() || "\u672A\u586B\u5173\u952E\u8BCD", " \xB7 ", city.trim() || "\u4E0D\u9650\u57CE\u5E02", " \xB7 ", selectedPlatforms.map(platformShort).join(" / ") || "\u672A\u9009\u5E73\u53F0"), /* @__PURE__ */ React2.createElement("small", null, "\u5230\u70B9\u81EA\u52A8\u641C\u7D22\uFF0C\u53EA\u6C47\u603B\u65B0\u589E\u804C\u4F4D\u3002\u652F\u6301\u6BCF\u5929\u6216\u6BCF\u5468\u3002")), /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-save-actions" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-field" }, /* @__PURE__ */ React2.createElement("label", null, "\u5468\u671F"), /* @__PURE__ */ React2.createElement("div", { className: "dj-seg is-compact", role: "tablist" }, WATCH_CYCLES.map((f) => /* @__PURE__ */ React2.createElement(
     "button",
     {
       key: f.id,
@@ -1020,7 +1160,7 @@ ${res.html}
     if (st === "browser_required") {
       return /* @__PURE__ */ React2.createElement("div", { className: "dj-empty", style: { paddingTop: 48 } }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-title" }, "\u672A\u8FDE\u63A5\u6D4F\u89C8\u5668"), /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, "\u8FDE\u63A5\u6D4F\u89C8\u5668\u540E\u5373\u53EF\u8BFB\u53D6\u5B8C\u6574 JD\u3002"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-primary", onClick: () => void handleOpenBrowser() }, "\u6253\u5F00\u6D4F\u89C8\u5668"));
     }
-    return /* @__PURE__ */ React2.createElement("div", { className: "dj-empty", style: { paddingTop: 48 } }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-title" }, "\u8BFB\u53D6\u5931\u8D25"), /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, typeof activeDetail.error === "string" ? activeDetail.error : "\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn", onClick: () => void handleReadDetail(selectedJob.jobDetail) }, "\u91CD\u8BD5"));
+    return /* @__PURE__ */ React2.createElement("div", { className: "dj-empty", style: { paddingTop: 48 } }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-title" }, "\u8BFB\u53D6\u5931\u8D25"), /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, typeof activeDetail.error === "string" ? activeDetail.error : typeof activeDetail.message === "string" ? activeDetail.message : "\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn", onClick: () => void handleReadDetail(selectedJob.jobDetail) }, "\u91CD\u8BD5"));
   })())))), tab === "watch" && /* @__PURE__ */ React2.createElement("div", { className: "dj-scroll-pane" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-section-bar" }, /* @__PURE__ */ React2.createElement("div", null, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-heading" }, "\u5DE1\u5C97\u4EFB\u52A1 ", /* @__PURE__ */ React2.createElement("span", { className: "dj-section-meta" }, "\u5171 ", watchConditionsRes?.total ?? 0, " \u6761")), /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-sub" }, "\u5230\u70B9\u81EA\u52A8\u641C\u7D22\uFF0C\u53EA\u628A\u65B0\u589E\u804C\u4F4D\u6C47\u603B\u5230\u4F1A\u8BDD\u91CC\u3002\u652F\u6301\u6BCF\u5929\u6216\u6BCF\u5468\u3002")), /* @__PURE__ */ React2.createElement("div", { className: "dj-row-actions" }, /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm has-icon", disabled: loading, onClick: () => void refreshWatchConditions() }, /* @__PURE__ */ React2.createElement(IconRefresh, null), " \u5237\u65B0"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-primary has-icon", disabled: loading, onClick: handleNewWatch }, /* @__PURE__ */ React2.createElement(IconPlus, null), " \u65B0\u5EFA\u5DE1\u5C97"))), watchConditionsRes?.scheduleReady === false && /* @__PURE__ */ React2.createElement("div", { className: "dj-banner is-err" }, /* @__PURE__ */ React2.createElement("span", null, "\u5B9A\u65F6\u4EFB\u52A1\u670D\u52A1\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002")), (watchConditionsRes?.conditions ?? []).length === 0 ? /* @__PURE__ */ React2.createElement("div", { className: "dj-empty" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-title" }, "\u8FD8\u6CA1\u6709\u5DE1\u5C97\u4EFB\u52A1"), /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, "\u5148\u70B9\u300C\u65B0\u5EFA\u5DE1\u5C97\u300D\uFF0C\u586B\u597D\u5173\u952E\u8BCD\u3001\u57CE\u5E02\u548C\u5E73\u53F0\u3002\u4E4B\u540E\u5230\u70B9\u81EA\u52A8\u641C\u7D22\uFF0C\u53EA\u6C47\u603B\u65B0\u589E\u804C\u4F4D\u3002"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-primary", style: { marginTop: 14 }, onClick: handleNewWatch }, "\u53BB\u521B\u5EFA\u5DE1\u5C97\u4EFB\u52A1")) : /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-list" }, (watchConditionsRes.conditions ?? []).map((c) => /* @__PURE__ */ React2.createElement("div", { key: c.id, className: `dj-watch-card ${c.enabled ? "" : "is-off"}` }, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-main" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-title" }, /* @__PURE__ */ React2.createElement("span", { className: "dj-watch-kw" }, c.keyword), /* @__PURE__ */ React2.createElement("span", { className: "dj-watch-city" }, c.city || "\u4E0D\u9650\u57CE\u5E02"), /* @__PURE__ */ React2.createElement("span", { className: "dj-watch-freq" }, watchFrequencyLabel(c)), c.scheduleStatus === "missing" && /* @__PURE__ */ React2.createElement("span", { className: "dj-watch-badge is-warn" }, "\u4EFB\u52A1\u5931\u6548"), c.enabled && /* @__PURE__ */ React2.createElement("span", { className: "dj-watch-badge is-dsh" }, "\u81EA\u52A8"), !c.enabled && c.scheduleStatus !== "missing" && /* @__PURE__ */ React2.createElement("span", { className: "dj-watch-badge" }, "\u5DF2\u6682\u505C")), /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-meta" }, /* @__PURE__ */ React2.createElement("span", null, c.platforms?.map(platformShort).join(" / ") || "\u5168\u5E73\u53F0"), /* @__PURE__ */ React2.createElement("span", null, watchStatusText(c)), /* @__PURE__ */ React2.createElement("span", null, "\u4E0B\u6B21 ", c.enabled && c.nextRunAt ? fmtWhen(c.nextRunAt) : "\u2014"), c.timeZone && /* @__PURE__ */ React2.createElement("span", null, c.timeZone)), c.lastError && /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-error" }, "\u4E0A\u6B21\u5931\u8D25\uFF1A", c.lastError)), /* @__PURE__ */ React2.createElement("div", { className: "dj-watch-actions" }, /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-primary", disabled: loading, title: "\u73B0\u5728\u641C\u7D22\u4E00\u6B21", onClick: () => void handleRunWatch(c.id) }, loading ? "\u89E6\u53D1\u4E2D\u2026" : "\u7ACB\u5373\u5DE1\u5C97"), /* @__PURE__ */ React2.createElement("button", { className: "dj-icon-btn", title: "\u7F16\u8F91\u6761\u4EF6\u548C\u65F6\u95F4", "aria-label": "\u7F16\u8F91\u6761\u4EF6\u548C\u65F6\u95F4", onClick: () => handleEditWatch(c) }, /* @__PURE__ */ React2.createElement(IconEdit, null)), /* @__PURE__ */ React2.createElement("button", { className: "dj-icon-btn", title: c.enabled ? "\u6682\u505C\u81EA\u52A8\u5DE1\u5C97" : "\u5F00\u542F\u81EA\u52A8\u5DE1\u5C97", "aria-label": c.enabled ? "\u6682\u505C\u81EA\u52A8\u5DE1\u5C97" : "\u5F00\u542F\u81EA\u52A8\u5DE1\u5C97", onClick: () => void handleToggleWatch(c.id, !c.enabled) }, c.enabled ? /* @__PURE__ */ React2.createElement(IconPause, null) : /* @__PURE__ */ React2.createElement(IconPlay, null)), watchDeleteId === c.id ? /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-danger", onClick: () => handleDeleteWatch(c.id) }, "\u786E\u8BA4\u5220\u9664") : /* @__PURE__ */ React2.createElement("button", { className: "dj-icon-btn is-danger", title: "\u5220\u9664\u5DE1\u5C97\u4EFB\u52A1", "aria-label": "\u5220\u9664\u5DE1\u5C97\u4EFB\u52A1", onClick: () => handleDeleteWatch(c.id) }, /* @__PURE__ */ React2.createElement(IconTrash, null))))))), tab === "applications" && /* @__PURE__ */ React2.createElement("div", { className: "dj-scroll-pane" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-section-bar" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-platforms" }, /* @__PURE__ */ React2.createElement("button", { className: `dj-chip ${appPlatform === "all" ? "is-on" : ""}`, onClick: () => void handleLoadApps("all") }, "\u5168\u90E8"), PLATFORMS.map((p) => /* @__PURE__ */ React2.createElement("button", { key: p.id, className: `dj-chip ${appPlatform === p.id ? "is-on" : ""}`, onClick: () => void handleLoadApps(p.id) }, p.label))), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm", disabled: loading, onClick: () => void handleLoadApps(appPlatform) }, "\u5237\u65B0")), appsRes === null ? /* @__PURE__ */ React2.createElement("div", { className: "dj-empty" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, loading ? "\u6B63\u5728\u8BFB\u53D6\u6295\u9012\u8BB0\u5F55\u2026" : "\u52A0\u8F7D\u6295\u9012\u8BB0\u5F55\u2026")) : (appsRes?.applications ?? []).length === 0 ? /* @__PURE__ */ React2.createElement("div", { className: "dj-empty" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-title" }, "\u6682\u65E0\u6295\u9012\u8BB0\u5F55"), /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, "\u5728\u300C\u627E\u5DE5\u4F5C\u300D\u9009\u4E2D\u804C\u4F4D\u540E\u70B9\u300C\u52A0\u5165\u5F85\u6295\u300D\uFF0C\u5373\u53EF\u5728\u6B64\u7EDF\u4E00\u8FFD\u8E2A\u3002")) : /* @__PURE__ */ React2.createElement("table", { className: "dj-table" }, /* @__PURE__ */ React2.createElement("thead", null, /* @__PURE__ */ React2.createElement("tr", null, /* @__PURE__ */ React2.createElement("th", null, "\u804C\u4F4D"), /* @__PURE__ */ React2.createElement("th", null, "\u516C\u53F8"), /* @__PURE__ */ React2.createElement("th", null, "\u5E73\u53F0"), /* @__PURE__ */ React2.createElement("th", null, "\u72B6\u6001"), /* @__PURE__ */ React2.createElement("th", null, "\u66F4\u65B0\u65F6\u95F4"), /* @__PURE__ */ React2.createElement("th", { style: { textAlign: "right" } }, "\u539F\u7AD9"))), /* @__PURE__ */ React2.createElement("tbody", null, (appsRes.applications ?? []).map((app) => /* @__PURE__ */ React2.createElement("tr", { key: `${app.platform ?? appPlatform}:${app.url}` }, /* @__PURE__ */ React2.createElement("td", { style: { fontWeight: 600 } }, app.title || app.url), /* @__PURE__ */ React2.createElement("td", null, app.company || "\u2014"), /* @__PURE__ */ React2.createElement("td", null, /* @__PURE__ */ React2.createElement("span", { className: "dj-source-badge" }, platformShort(app.platform ?? app.source ?? ""))), /* @__PURE__ */ React2.createElement("td", null, /* @__PURE__ */ React2.createElement("span", { className: "dj-source-badge" }, app.status)), /* @__PURE__ */ React2.createElement("td", { style: { color: "var(--dsw-alias-label-secondary)" } }, fmtDateTime(app.observedAt ?? app.updatedAt)), /* @__PURE__ */ React2.createElement("td", { style: { textAlign: "right" } }, /* @__PURE__ */ React2.createElement("a", { className: "dj-btn is-sm", href: app.url, target: "_blank", rel: "noreferrer" }, "\u6253\u5F00 \u2197"))))))), tab === "cache" && /* @__PURE__ */ React2.createElement("div", { className: "dj-scroll-pane dj-cache-tab" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-section-bar" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-cache-tools" }, /* @__PURE__ */ React2.createElement("div", { className: "dj-input-group", style: { flex: "1 1 220px", maxWidth: 320 } }, /* @__PURE__ */ React2.createElement("input", { className: "dj-input is-kw", value: cacheQuery, onChange: (e) => setCacheQuery(e.target.value), placeholder: "\u641C\u7D22\u804C\u4F4D / \u516C\u53F8 / \u5730\u5740 / \u6765\u6E90\u2026" })), /* @__PURE__ */ React2.createElement("div", { className: "dj-platforms" }, /* @__PURE__ */ React2.createElement("button", { className: `dj-chip ${cachePlatform === "all" ? "is-on" : ""}`, onClick: () => setCachePlatform("all") }, "\u5168\u90E8"), PLATFORMS.map((p) => /* @__PURE__ */ React2.createElement("button", { key: p.id, className: `dj-chip ${cachePlatform === p.id ? "is-on" : ""}`, onClick: () => setCachePlatform(p.id) }, p.short)))), /* @__PURE__ */ React2.createElement("div", { className: "dj-row-actions" }, /* @__PURE__ */ React2.createElement("button", { className: "dj-icon-btn", title: "\u5237\u65B0\u5217\u8868", "aria-label": "\u5237\u65B0\u5217\u8868", disabled: loading, onClick: () => void loadCache() }, /* @__PURE__ */ React2.createElement(IconRefresh, null)), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-ghost", disabled: loading || !cacheRes?.total, onClick: () => void clearCache() }, "\u6E05\u7A7A"))), selectedCacheUrls.length > 0 && /* @__PURE__ */ React2.createElement("div", { className: "dj-batch-bar" }, /* @__PURE__ */ React2.createElement("span", null, "\u5DF2\u9009 ", /* @__PURE__ */ React2.createElement("strong", null, selectedCacheUrls.length), " \u6761"), /* @__PURE__ */ React2.createElement("span", { className: "dj-batch-hint" }, "\u6700\u591A ", MAX_COMPARE_JOBS, " \u6761"), /* @__PURE__ */ React2.createElement("div", { className: "dj-spacer" }), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-ghost", onClick: () => setSelectedCacheUrls([]) }, "\u6E05\u7A7A\u9009\u62E9"), /* @__PURE__ */ React2.createElement(
     "button",
     {
@@ -1154,9 +1294,11 @@ ${res.html}
       spellCheck: false,
       placeholder: "\u7B80\u5386 HTML \u6E90\u7801\u3002\u53EF\u4ECE\u6A21\u677F\u6539\uFF0C\u4E5F\u652F\u6301\u7C98\u8D34\u4EFB\u610F HTML \u7B80\u5386\u3002"
     }
-  ), /* @__PURE__ */ React2.createElement("div", { className: "dj-editor-hint" }, "\u6A21\u677F\u6309 ATS \u53CB\u597D\u7ED3\u6784\u7F16\u5199\uFF1A\u5355\u680F\u3001\u6807\u51C6\u6807\u9898\u3001\u7EAF\u6587\u672C\u8054\u7CFB\u65B9\u5F0F\u3001\u65E0\u8868\u683C/\u56FE\u6807\u3002\u6A21\u677F\u4E2D\u7684\u516C\u53F8\u540D\u4E0E\u6570\u5B57\u4E3A\u5199\u6CD5\u793A\u4F8B\uFF0C\u6295\u9012\u524D\u8BF7\u66FF\u6362\u4E3A\u771F\u5B9E\u7ECF\u5386\uFF1B\u3010\u3011\u5B57\u6BB5\u4E5F\u8981\u5168\u90E8\u66FF\u6362\u3002\u6B63\u6587\u63A7\u5236\u5728 900\u20131600 \u5B57\u3002\u300C\u5BFC\u51FA PDF\u300D\u4F1A\u8C03\u7528\u7CFB\u7EDF\u6253\u5370\u9762\u677F\uFF0C\u9009\u62E9\u300C\u5B58\u50A8\u4E3A PDF\u300D\u5373\u53EF\u3002"))), resumePreview && /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-mask", onClick: () => setResumePreview(null) }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal is-wide", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-head" }, /* @__PURE__ */ React2.createElement("span", null, resumePreview.name), /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", gap: 8 } }, /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-primary", onClick: () => exportResumePdf(resumePreview.html) }, "\u5BFC\u51FA PDF"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm", onClick: () => openResumeInTab(resumePreview.html) }, "\u65B0\u6807\u7B7E\u6253\u5F00"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-ghost", onClick: () => setResumePreview(null) }, "\u2715"))), /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-body is-fill" }, resumePreview.html ? /* @__PURE__ */ React2.createElement("iframe", { className: "dj-resume-frame", title: resumePreview.name, srcDoc: resumePreview.html, sandbox: "allow-same-origin" }) : /* @__PURE__ */ React2.createElement("div", { className: "dj-empty", style: { padding: 60 } }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, "\u52A0\u8F7D\u4E2D\u2026"))))), showBrowserModal && /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-mask", onClick: () => setShowBrowserModal(false) }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-head" }, /* @__PURE__ */ React2.createElement("span", null, "\u6D4F\u89C8\u5668\u4E0E\u5404\u7AD9\u767B\u5F55"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-ghost", onClick: () => setShowBrowserModal(false) }, "\u2715")), /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-body" }, /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 } }, /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } }, /* @__PURE__ */ React2.createElement("span", { className: `dj-dot ${browserConnected ? "is-ok" : "is-warn"}` }), /* @__PURE__ */ React2.createElement("strong", null, browserConnected ? "\u5DF2\u8FDE\u63A5\u6D4F\u89C8\u5668" : "\u5C1A\u672A\u8FDE\u63A5\u6D4F\u89C8\u5668")), /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-primary", disabled: loading, onClick: () => void handleOpenBrowser() }, "\u6253\u5F00 / \u91CD\u5F00"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm", disabled: loading, onClick: () => runAction(async () => {
-    await callRpc("closeBrowser", {});
-    setNotice("\u5DF2\u5173\u95ED\u6D4F\u89C8\u5668");
+  ), /* @__PURE__ */ React2.createElement("div", { className: "dj-editor-hint" }, "\u6A21\u677F\u6309 ATS \u53CB\u597D\u7ED3\u6784\u7F16\u5199\uFF1A\u5355\u680F\u3001\u6807\u51C6\u6807\u9898\u3001\u7EAF\u6587\u672C\u8054\u7CFB\u65B9\u5F0F\u3001\u65E0\u8868\u683C/\u56FE\u6807\u3002\u6A21\u677F\u4E2D\u7684\u516C\u53F8\u540D\u4E0E\u6570\u5B57\u4E3A\u5199\u6CD5\u793A\u4F8B\uFF0C\u6295\u9012\u524D\u8BF7\u66FF\u6362\u4E3A\u771F\u5B9E\u7ECF\u5386\uFF1B\u3010\u3011\u5B57\u6BB5\u4E5F\u8981\u5168\u90E8\u66FF\u6362\u3002\u6B63\u6587\u63A7\u5236\u5728 900\u20131600 \u5B57\u3002\u300C\u5BFC\u51FA PDF\u300D\u4F1A\u8C03\u7528\u7CFB\u7EDF\u6253\u5370\u9762\u677F\uFF0C\u9009\u62E9\u300C\u5B58\u50A8\u4E3A PDF\u300D\u5373\u53EF\u3002"))), resumePreview && /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-mask", onClick: () => setResumePreview(null) }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal is-wide", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-head" }, /* @__PURE__ */ React2.createElement("span", null, resumePreview.name), /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", gap: 8 } }, /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-primary", disabled: !resumePreview.html, onClick: () => exportResumePdf(resumePreview.html) }, "\u5BFC\u51FA PDF"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm", disabled: !resumePreview.html, onClick: () => openResumeInTab(resumePreview.html) }, "\u65B0\u6807\u7B7E\u6253\u5F00"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-ghost", onClick: () => setResumePreview(null) }, "\u2715"))), /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-body is-fill" }, resumePreview.html ? /* @__PURE__ */ React2.createElement("iframe", { className: "dj-resume-frame", title: resumePreview.name, srcDoc: sanitizeResumeHtml(resumePreview.html), sandbox: "" }) : /* @__PURE__ */ React2.createElement("div", { className: "dj-empty", style: { padding: 60 } }, /* @__PURE__ */ React2.createElement("div", { className: "dj-empty-sub" }, "\u52A0\u8F7D\u4E2D\u2026"))))), showBrowserModal && /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-mask", onClick: () => setShowBrowserModal(false) }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal", onClick: (e) => e.stopPropagation() }, /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-head" }, /* @__PURE__ */ React2.createElement("span", null, "\u6D4F\u89C8\u5668\u4E0E\u5404\u7AD9\u767B\u5F55"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-ghost", onClick: () => setShowBrowserModal(false) }, "\u2715")), /* @__PURE__ */ React2.createElement("div", { className: "dj-modal-body" }, /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 } }, /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } }, /* @__PURE__ */ React2.createElement("span", { className: `dj-dot ${browserConnected ? "is-ok" : "is-warn"}` }), /* @__PURE__ */ React2.createElement("strong", null, browserConnected ? "\u5DF2\u8FDE\u63A5\u6D4F\u89C8\u5668" : "\u5C1A\u672A\u8FDE\u63A5\u6D4F\u89C8\u5668")), /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm is-primary", disabled: loading, onClick: () => void handleOpenBrowser() }, "\u6253\u5F00 / \u91CD\u5F00"), /* @__PURE__ */ React2.createElement("button", { className: "dj-btn is-sm", disabled: loading, onClick: () => runAction(async () => {
+    const r = await callRpc("closeBrowser", {});
+    assertRpcOk(r, "\u5173\u95ED\u6D4F\u89C8\u5668\u5931\u8D25");
+    if (r?.status === "failed") throw new Error(r.detail || "\u5173\u95ED\u6D4F\u89C8\u5668\u5931\u8D25");
+    setNotice(r?.detail || "\u5DF2\u5173\u95ED\u6D4F\u89C8\u5668");
     await refreshProfile();
   }) }, "\u5173\u95ED"))), /* @__PURE__ */ React2.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 6 } }, PLATFORMS.map((p) => {
     const info = (profileRes?.platforms ?? []).find((x) => x.platform === p.id);
